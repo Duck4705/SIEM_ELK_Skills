@@ -1,4 +1,5 @@
 import contextlib
+import base64
 import io
 import json
 import os
@@ -11,6 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 from cryptography.fernet import Fernet
 
@@ -22,6 +25,7 @@ from hpt_siem.store import Store
 
 SECRET = "fixture-credential-value"
 ROTATED = "fixture-credential-refresh"
+API_KEY = base64.b64encode(b"fixture-id:fixture-api-secret").decode("ascii")
 VIEWS = "/gateway/s/triage/api/data_views"
 SEARCH = "/gateway/s/triage/api/console/proxy"
 BUILDER = "/gateway/s/triage/api/agent_builder/tools/_execute"
@@ -30,6 +34,70 @@ SIGNALS = "/gateway/s/triage/api/detection_engine/signals/search"
 RULES = "/gateway/s/triage/api/detection_engine/rules"
 RULE_UUID = "70bd0476-571a-4f1d-b458-9fd58569e15b"
 RULE_STABLE_ID = "fixture&team=triage"
+
+
+class LoginDashboardTests(unittest.TestCase):
+    def test_dashboard_escapes_target_and_has_mobile_viewport(self):
+        from hpt_siem.login_page import dashboard
+
+        target = type("Target", (), {"id": "<script>alert(1)</script>",
+                                      "origin": "https://example.org/?a=<b>"})()
+        page = dashboard(target, "choose", "fixture-nonce")
+        self.assertIn("name='viewport'", page)
+        self.assertIn("@media(max-width:680px)", page)
+        self.assertNotIn("<script>", page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertIn("&lt;b&gt;", page)
+
+    def test_local_form_accepts_key_without_echoing_it(self):
+        from hpt_siem.login_ui import select
+
+        responses = []
+        def open_window(url, channel, state, deadline):
+            self.assertEqual(channel, "msedge")
+            with urlopen(url, timeout=3) as response:
+                page = response.read().decode()
+                self.assertNotIn(API_KEY, page)
+                self.assertIn("Tài khoản Kibana", page)
+                self.assertIn("API key", page)
+            parts = urlsplit(url)
+            body = urlencode({"nonce": parts.path[1:], "method": "api-key", "key": API_KEY}).encode()
+            request = Request(url, data=body, method="POST", headers={
+                "Origin": f"{parts.scheme}://{parts.netloc}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            })
+            with urlopen(request, timeout=3) as response:
+                reply = response.read().decode()
+                self.assertNotIn(API_KEY, reply)
+                responses.append(response.status)
+            self.assertEqual(state["choice"], "api-key")
+
+        with patch("hpt_siem.login_ui.open_browser", side_effect=open_window):
+            method, key = select(parse_target("https://siem.example.org/s/soc/", "fixture"), "choose", 5)
+        self.assertEqual((method, key, responses), ("api-key", API_KEY, [200]))
+
+    def test_api_key_only_form_rejects_browser_choice(self):
+        from hpt_siem.login_ui import select
+
+        def open_window(url, channel, state, deadline):
+            with urlopen(url, timeout=3) as response:
+                page = response.read().decode()
+            self.assertNotIn("Tài khoản Kibana", page)
+            parts = urlsplit(url)
+            body = urlencode({"nonce": parts.path[1:], "method": "browser"}).encode()
+            request = Request(url, data=body, method="POST", headers={
+                "Origin": f"{parts.scheme}://{parts.netloc}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            })
+            with self.assertRaises(Exception) as caught:
+                urlopen(request, timeout=3)
+            self.assertIn("HTTP Error 400", str(caught.exception))
+            self.assertIsNone(state["choice"])
+
+        with patch("hpt_siem.login_ui.open_browser", side_effect=open_window):
+            with self.assertRaises(Error) as caught:
+                select(parse_target("https://siem.example.org/s/soc/", "fixture"), "api-key", 1)
+        self.assertEqual(caught.exception.code, "login_timeout")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -70,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.reply(200 if cookie == "sid=" + ROTATED else 401, {"data_view": []})
             return
-        if cookie != "sid=" + SECRET or self.server.mode == "expired":
+        if (cookie != "sid=" + SECRET and self.headers.get("Authorization") != "ApiKey " + API_KEY) or self.server.mode == "expired":
             self.reply(401, {"message": SECRET})
         elif self.server.mode == "denied":
             self.reply(403, {"message": SECRET})
@@ -133,6 +201,13 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path != SEARCH:
             self.reply(404, {})
             return
+        self.server.console_headers.append({
+            "internal": self.headers.get("x-elastic-internal-origin"),
+            "xsrf": self.headers.get("kbn-xsrf"),
+        })
+        if self.server.mode == "console_internal" and self.headers.get("x-elastic-internal-origin") != "kibana":
+            self.reply(400, {"message": "uri [/api/console/proxy] with method [post] exists but is not available with the current configuration"})
+            return
         if self.server.mode in {"builder", "no_alert_rest"}:
             self.reply(400, {"message": SECRET})
             return
@@ -187,6 +262,48 @@ class Handler(BaseHTTPRequestHandler):
                 "values": [[12, SECRET]], "is_partial": True}
 
 
+class ElasticHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, body):
+        raw = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("X-Elastic-Product", "Elasticsearch")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def authorized(self):
+        self.server.seen.append({"path": urlsplit(self.path).path,
+                                 "authorization": self.headers.get("Authorization"),
+                                 "cookie": self.headers.get("Cookie")})
+        return self.headers.get("Authorization") in {"ApiKey " + API_KEY, "Bearer fixture-bearer-token"}
+
+    def do_GET(self):
+        if self.path != "/":
+            self.reply(404, {"error": {"type": "resource_not_found_exception"}})
+        elif not self.authorized():
+            self.reply(401, {"error": {"type": "security_exception"}})
+        else:
+            self.reply(200, {"cluster_name": "fixture", "version": {"number": "9.4.3"}})
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if not self.authorized():
+            self.reply(401, {"error": {"type": "security_exception"}})
+        elif urlsplit(self.path).path == "/raw-events-*/_search":
+            self.reply(200, {"_shards": {"total": 1, "successful": 1, "failed": 0},
+                             "hits": {"total": {"value": 1, "relation": "eq"}, "hits": [
+                                 {"_id": "one", "_index": "raw-events-1",
+                                  "fields": {"event.created": ["2026-11-28T00:00:00Z"]}}]}})
+        elif urlsplit(self.path).path == "/_query":
+            self.reply(200, {"columns": [{"name": "events"}], "values": [[1]]})
+        else:
+            self.reply(404, {"error": {"type": "resource_not_found_exception"}})
+
+
 class CliTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -194,12 +311,19 @@ class CliTests(unittest.TestCase):
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         cls.url = f"http://127.0.0.1:{cls.server.server_port}/gateway/s/triage/app/home"
+        cls.elastic_server = ThreadingHTTPServer(("127.0.0.1", 0), ElasticHandler)
+        cls.elastic_thread = threading.Thread(target=cls.elastic_server.serve_forever, daemon=True)
+        cls.elastic_thread.start()
+        cls.elastic_url = f"http://127.0.0.1:{cls.elastic_server.server_port}"
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.thread.join()
         cls.server.server_close()
+        cls.elastic_server.shutdown()
+        cls.elastic_thread.join()
+        cls.elastic_server.server_close()
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -212,6 +336,8 @@ class CliTests(unittest.TestCase):
         self.addCleanup(cipher.stop)
         self.server.mode = "normal"
         self.server.observed = []
+        self.server.console_headers = []
+        self.elastic_server.seen = []
         self.store = Store()
         self.target = self.store.register(parse_target(self.url, "fixture", allow_http=True))
         self.session = {"space": "triage", "probes": ["views"], "cookies": [{
@@ -255,6 +381,127 @@ class CliTests(unittest.TestCase):
         spaces = self.cli("list-spaces", "--siem", "fixture")["data"]["spaces"]
         self.assertEqual(spaces, [{"id": "triage", "name": "Triage"}])
 
+    def test_api_key_login_uses_protected_probe_and_preserves_browser_cookie(self):
+        with patch("hpt_siem.login_ui.select", return_value=("api-key", API_KEY)):
+            result = self.cli("login", "--siem", "fixture", "--method", "api-key")
+        self.assertEqual(result["data"]["authMethod"], "api_key")
+        self.assertTrue(result["data"]["discoverAvailable"])
+        self.assertEqual(self.cli("status", "--siem", "fixture")["data"]["authMethod"], "api_key")
+        self.assertEqual(self.cli("list-rules", "--siem", "fixture")["data"]["total"], 2)
+        _, session = self.store.load(self.target)
+        self.assertEqual(session["api_key"], API_KEY)
+        self.assertEqual(session["cookies"], self.session["cookies"])
+
+    def test_api_key_login_auto_detects_same_host_elasticsearch(self):
+        endpoint = {"origin": self.elastic_url, "allow_http": True,
+                    "skip_tls_verify": False, "registered": False}
+        with (patch("hpt_siem.login_ui.select", return_value=("api-key", API_KEY)),
+              patch("hpt_siem.elastic.default_endpoint", return_value=endpoint)):
+            result = self.cli("login", "--siem", "fixture", "--method", "api-key")
+        self.assertTrue(result["data"]["elasticsearch"]["authenticated"])
+        self.assertEqual(self.store.elastic_endpoint("fixture")["origin"], self.elastic_url)
+        checked = self.cli("check-query", "--siem", "fixture", "--index", "raw-events-*")
+        self.assertEqual(checked["data"]["directElasticsearch"]["indexRead"], "verified")
+        self.assertTrue(self.elastic_server.seen)
+
+    def test_api_key_login_rejects_bad_key_without_replacing_session(self):
+        with patch("hpt_siem.login_ui.select", return_value=("api-key", "not-a-valid-key")):
+            result = self.cli("login", "--siem", "fixture", "--method", "api-key")
+        self.assertEqual(result["code"], "invalid_input")
+        _, session = self.store.load(self.target)
+        self.assertEqual(session, self.session)
+
+    def test_direct_elasticsearch_reuses_explicitly_bound_api_key(self):
+        self.assertEqual(self.cli("elastic-register", "--siem", "fixture", "--url", self.elastic_url,
+                                  "--allow-http")["data"]["origin"], self.elastic_url)
+        with patch("hpt_siem.login_ui.select", return_value=("api-key", API_KEY)):
+            login = self.cli("login", "--siem", "fixture", "--method", "api-key")
+            self.assertTrue(login["ok"])
+            self.assertTrue(login["data"]["elasticsearch"]["authenticated"])
+            self.assertTrue(self.cli("status", "--siem", "fixture")["data"]["elasticsearch"]["authenticated"])
+        verified = self.cli("elastic-login", "--siem", "fixture", "--index", "raw-events-*",
+                            "--method", "reuse-api-key")["data"]
+        self.assertEqual((verified["indexRead"], verified["authMethod"]), ("verified", "api_key"))
+        checked = self.cli("elastic-check", "--siem", "fixture", "--index", "raw-events-*")["data"]
+        self.assertEqual(checked["indexRead"], "verified")
+        dsl = Path(self.tmp.name) / "elastic.json"
+        dsl.write_text('{"query":{"match_all":{}}}', encoding="utf-8")
+        result = self.cli("query", "--siem", "fixture", "--index", "raw-events-*",
+                          "--backend", "elasticsearch", "--language", "dsl", "--dsl-file", str(dsl),
+                          "--last-minutes", "5", "--limit", "1", "--fields", "event.created")
+        self.assertEqual(result["data"]["adapter"], "elasticsearch")
+        self.assertEqual(result["data"]["shards"]["failed"], 0)
+        self.assertEqual(result["data"]["hits"][0]["fields"], {"event.created": ["2026-11-28T00:00:00Z"]})
+        self.assertTrue(all(item["cookie"] is None for item in self.elastic_server.seen))
+        self.assertEqual(self.cli("query", "--siem", "fixture", "--index", "raw-events-*",
+                                  "--backend", "elasticsearch", "--expression", "event.kind: alert",
+                                  "--last-minutes", "5")["code"], "unsupported_language")
+        self.assertTrue(self.cli("elastic-logout", "--siem", "fixture")["data"]
+                        ["localElasticsearchCredentialRemoved"])
+        self.assertEqual(self.cli("query", "--siem", "fixture", "--index", "raw-events-*",
+                                  "--backend", "elasticsearch", "--language", "dsl",
+                                  "--last-minutes", "5")["code"], "login_required")
+
+    def test_direct_elasticsearch_accepts_bearer_from_local_form(self):
+        self.cli("elastic-register", "--siem", "fixture", "--url", self.elastic_url, "--allow-http")
+        with patch("hpt_siem.login_ui.select", return_value=("elastic-bearer", "fixture-bearer-token")):
+            result = self.cli("elastic-login", "--siem", "fixture", "--index", "raw-events-*",
+                              "--method", "bearer")
+        self.assertEqual(result["data"]["authMethod"], "bearer")
+        self.assertTrue(any(item["authorization"] == "Bearer fixture-bearer-token"
+                            for item in self.elastic_server.seen))
+
+    def test_direct_elasticsearch_does_not_forward_credentials_to_new_origin(self):
+        self.cli("elastic-register", "--siem", "fixture", "--url", self.elastic_url, "--allow-http")
+        with patch("hpt_siem.login_ui.select", return_value=("elastic-bearer", "fixture-bearer-token")):
+            self.assertTrue(self.cli("elastic-login", "--siem", "fixture", "--index", "raw-events-*",
+                                     "--method", "bearer")["ok"])
+        before = len(self.elastic_server.seen)
+        self.cli("elastic-register", "--siem", "fixture", "--url", "http://127.0.0.1:1", "--allow-http")
+        denied = self.cli("query", "--siem", "fixture", "--index", "raw-events-*",
+                          "--backend", "elasticsearch", "--language", "dsl", "--last-minutes", "5")
+        self.assertEqual(denied["code"], "login_required")
+        self.assertEqual(len(self.elastic_server.seen), before)
+
+    def test_direct_elasticsearch_blocks_mutating_routes(self):
+        from hpt_siem.elastic import ElasticClient, endpoint_url
+
+        endpoint = endpoint_url(self.elastic_url, allow_http=True)
+        with ElasticClient(endpoint, ("Bearer", "fixture-bearer-token")) as client:
+            for method, path in (("POST", "/_bulk"), ("DELETE", "/raw-events-*/_doc/1"),
+                                 ("POST", "/raw-events-*/_update"), ("POST", "/_query/../_bulk")):
+                with self.assertRaises(Error):
+                    client.request(method, path)
+        self.assertFalse(self.elastic_server.seen)
+
+    def test_auto_query_prefers_bound_elasticsearch(self):
+        self.cli("elastic-register", "--siem", "fixture", "--url", self.elastic_url, "--allow-http")
+        with patch("hpt_siem.login_ui.select", return_value=("api-key", API_KEY)):
+            self.cli("login", "--siem", "fixture", "--method", "api-key")
+        self.cli("elastic-login", "--siem", "fixture", "--index", "raw-events-*",
+                 "--method", "reuse-api-key")
+        self.server.mode = "builder"
+        dsl = Path(self.tmp.name) / "auto.json"
+        dsl.write_text('{"query":{"match_all":{}}}', encoding="utf-8")
+        result = self.cli("query", "--siem", "fixture", "--index", "raw-events-*",
+                          "--backend", "auto", "--language", "dsl", "--dsl-file", str(dsl),
+                          "--last-minutes", "5", "--limit", "1")
+        self.assertEqual(result["data"]["adapter"], "elasticsearch")
+        self.assertNotIn("apiFallback", result["data"])
+        self.assertTrue(self.elastic_server.seen)
+        self.assertEqual(self.server.observed, [])
+
+    def test_auto_query_falls_back_to_kibana_when_elasticsearch_unreachable(self):
+        self.cli("elastic-register", "--siem", "fixture", "--url", self.elastic_url, "--allow-http")
+        with patch("hpt_siem.login_ui.select", return_value=("api-key", API_KEY)):
+            self.cli("login", "--siem", "fixture", "--method", "api-key")
+        with patch("hpt_siem.elastic.ElasticClient.search", side_effect=Error(
+                "network_unreachable", "Direct endpoint unavailable.")):
+            result = self.cli("query", "--siem", "fixture", "--index", "raw-events-*",
+                              "--backend", "auto", "--language", "dsl", "--last-minutes", "5", "--limit", "1")
+        self.assertEqual(result["data"]["adapter"], "console")
+        self.assertEqual(result["data"]["elasticsearchFallback"], "network_unreachable")
+
     def test_public_version_and_views_do_not_verify_login(self):
         self.server.mode = "public"
         with Client(self.target) as client, self.assertRaisesRegex(Error, "anonymous-access denial"):
@@ -282,6 +529,24 @@ class CliTests(unittest.TestCase):
     def test_query_without_fields_discards_unrequested_data(self):
         raw = self.query()["data"]["hits"][0]
         self.assertEqual(set(raw), {"_id", "_index"})
+
+    def test_console_internal_header_retries_only_after_matching_gate(self):
+        self.server.mode = "console_internal"
+        result = self.query("--backend", "api", "--api", "console")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["data"]["adapter"], "console")
+        self.assertTrue(result["data"]["consoleInternalOriginUsed"])
+        self.assertEqual(len(self.server.observed), 2)
+        self.assertEqual(self.server.observed[0], self.server.observed[1])
+        self.assertEqual(self.server.console_headers, [
+            {"internal": None, "xsrf": "hpt-siem"},
+            {"internal": "kibana", "xsrf": "true"},
+        ])
+
+    def test_normal_console_request_does_not_send_internal_header(self):
+        result = self.query("--backend", "api", "--api", "console")
+        self.assertFalse(result["data"]["consoleInternalOriginUsed"])
+        self.assertEqual(self.server.console_headers, [{"internal": None, "xsrf": "hpt-siem"}])
 
     def test_url_query_reuses_registered_session_without_browser(self):
         with patch("hpt_siem.cli.browser_login") as login:
@@ -539,7 +804,7 @@ class CliTests(unittest.TestCase):
             browser = launch.return_value.__enter__.return_value.chromium.launch.return_value
             browser.new_context.return_value.pages = []
             with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(self.cli("login", "--siem", "fixture")["code"], "browser_closed")
+                self.assertEqual(self.cli("login", "--siem", "fixture", "--method", "browser")["code"], "browser_closed")
             browser.close.assert_called_once()
         self.assertEqual(self.store.load(self.target)[1], self.session)
 

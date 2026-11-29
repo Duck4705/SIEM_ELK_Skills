@@ -1,34 +1,36 @@
 # HPT_SIEM_ELK_Skills
 
-Bộ công cụ cho Codex, Claude Code và các agent hỗ trợ MCP để tìm log, đọc cảnh báo bảo mật (alert) và tra quy tắc phát hiện (rule) trên Kibana. Bạn có thể yêu cầu agent bằng ngôn ngữ tự nhiên. Agent chọn tool có tiền tố `HPT_` và truyền tham số trực tiếp. Các thao tác trên Kibana chỉ đọc và dùng quyền của phiên đăng nhập hiện tại.
+Bộ công cụ cho Codex, Claude Code và các agent hỗ trợ MCP để tìm log qua Kibana hoặc Elasticsearch trực tiếp, đọc cảnh báo bảo mật (alert) và tra quy tắc phát hiện (rule) trên Kibana. Bạn có thể yêu cầu agent bằng ngôn ngữ tự nhiên. Agent chọn tool có tiền tố `HPT_` và truyền tham số trực tiếp. Các thao tác điều tra chỉ đọc và dùng quyền của credential đã xác minh.
 
 - [Cài đặt MCP cho Codex và Claude Code](docs/mcp.md)
+- [Elasticsearch trực tiếp: kiểm tra cổng, xác thực và query](docs/elasticsearch.md)
 - [Danh mục 14 tool và quy trình điều tra cho AI](skills/hpt-siem-elk-skills/references/tool-workflows.md)
 - [CLI dự phòng](docs/cli.md)
 - [Kiểm thử trước vận hành](docs/acceptance.md)
 
-`HPT_SIEM_ELK_Skills` là tên project. [Skill `hpt-siem-elk-skills`](skills/hpt-siem-elk-skills/SKILL.md) hướng dẫn agent chọn tool và đọc kết quả. MCP server `hpt_siem` trong cấu hình mẫu cung cấp các tool để agent gọi. [Chuẩn Agent Skills](https://agentskills.io/specification).
+`HPT_SIEM_ELK_Skills` là tên project. [Skill `hpt-siem-elk-skills`](skills/hpt-siem-elk-skills/SKILL.md) hướng dẫn agent chọn tool và đọc kết quả. MCP server `hpt_siem` trong cấu hình mẫu cung cấp các tool để agent gọi. `HPT_login` tự phát hiện đường Elasticsearch trên cùng host sau khi xác thực Kibana; `HPT_check_query` xác minh quyền đọc từng index. [Chuẩn Agent Skills](https://agentskills.io/specification).
 
 ## Bắt đầu
 
 1. Trên máy truy cập được Kibana qua VPN hoặc mạng nội bộ, cài Python 3.10+ và chạy `python -m pip install '.[mcp,login]'` trong môi trường ảo của project.
 2. Cài thư mục skill và cấu hình MCP theo [hướng dẫn cho agent](docs/mcp.md#cài-đặt). Mở lại phiên và dùng `/mcp` để xác nhận server xuất hiện.
-3. Gọi `HPT_list_siems`. Nếu SIEM chưa có, gọi `HPT_register_siem` với URL được cung cấp. Dùng `HPT_login` khi cần và hoàn tất đăng nhập trong trình duyệt riêng của tool.
+3. Gọi `HPT_list_siems`. Nếu SIEM chưa có, gọi `HPT_register_siem` với URL được cung cấp. Gọi `HPT_status`; nếu cần đăng nhập, `HPT_login` mặc định mở cửa sổ riêng với hai lựa chọn: tài khoản Kibana hoặc encoded API key trên trang cục bộ. Sau khi cửa sổ đóng, gọi lại `HPT_status` để xác minh. Không đưa key vào chat hay tham số MCP.
 
-Ví dụ, bạn có thể yêu cầu agent “Lấy 5 alert mới nhất của SIEM demo”. Agent gọi `HPT_check_alerts` với các tham số sau.
+Ví dụ, bạn có thể yêu cầu agent “Lấy 5 alert mới nhất của SIEM demo”. Theo mặc định, "alert" là alert thường, không gồm building block. Agent xác minh alias alert và quyền đọc của đúng space, rồi gọi `HPT_query` với Search DSL để lọc building block phía server. Ví dụ cho space mẫu `soc`:
 
 ```json
-{"siem":"demo","limit":5}
+{"siem":"demo","space":"soc","index":".alerts-security.alerts-soc","backend":"api","api":"console","language":"dsl","last_minutes":1440,"limit":5,"fields":["@timestamp","kibana.alert.rule.name","kibana.alert.severity","kibana.alert.workflow_status","kibana.space_ids"],"query":{"query":{"bool":{"must_not":[{"exists":{"field":"kibana.alert.building_block_type"}}]}}}}
 ```
 
-Truy vấn tùy chỉnh thường chỉ cần truyền KQL, ES|QL, Search DSL hoặc Lucene vào `HPT_query`. Nếu chat chưa có MCP, agent dùng lệnh `hpt-siem` tương ứng. Script riêng chỉ phù hợp khi các thao tác có sẵn không đáp ứng được yêu cầu hoặc người dùng cần xử lý tùy biến ngoài tool, chẳng hạn định dạng riêng cho hệ thống nhận báo cáo.
+`HPT_check_alerts` đọc cả alert thường và building block; tổng của tool này không phải tổng alert thường. Khi đường query alias không khả dụng, đọc mẫu bằng tool này và báo rõ giới hạn. Truy vấn tùy chỉnh thường chỉ cần truyền KQL, ES|QL, Search DSL hoặc Lucene vào `HPT_query`. Nếu chat chưa có MCP, agent dùng lệnh `hpt-siem` tương ứng. Script riêng chỉ phù hợp khi các thao tác có sẵn không đáp ứng được yêu cầu hoặc người dùng cần xử lý tùy biến ngoài tool, chẳng hạn định dạng riêng cho hệ thống nhận báo cáo.
 
 ## Bảo mật và tương thích
 
-- MCP và CLI dùng chung registry và phiên cục bộ. Khóa mã hóa nằm trong Windows Credential Manager, macOS Keychain hoặc Linux Secret Service. Tool giữ cookie và token ngoài kết quả. Mã chạy tùy ý dưới cùng tài khoản OS vẫn có thể truy cập kho bí mật hoặc bộ nhớ nếu hệ điều hành cho phép.
+- MCP và CLI dùng chung registry và phiên cục bộ. Khóa mã hóa nằm trong Windows Credential Manager, macOS Keychain hoặc Linux Secret Service. Tool giữ cookie và API key ngoài kết quả. Mã chạy tùy ý dưới cùng tài khoản OS vẫn có thể truy cập kho bí mật hoặc bộ nhớ nếu hệ điều hành cho phép.
+- Sau login, tool kiểm tra Elasticsearch cùng host ở cổng 9200. Với API key, nó xác minh key trực tiếp và gắn origin nếu thành công; với browser, nó chỉ kiểm tra kết nối và không gửi cookie Kibana sang Elasticsearch. `HPT_check_query` xác minh quyền đọc index cụ thể. Elasticsearch không dùng Kibana space để tách dữ liệu; chọn index và namespace đúng phạm vi.
 - Các thao tác từ xa là đọc. `HPT_register_siem`, `HPT_login` và `HPT_logout` thay đổi trạng thái cục bộ. `HPT_logout` giữ đăng ký và trả `serverRevoked:false`.
-- MCP ưu tiên Kibana REST. `HPT_check_alerts` đọc qua Detection Engine rồi thử Console Proxy nếu API đầu không khả dụng. Discover trong browser riêng là đường dự phòng cho truy vấn tương thích khi REST bị chặn. Dùng `backend: "api"` nếu cần giới hạn ở REST. [Danh sách endpoint và thứ tự gọi](docs/mcp.md#đường-truy-vấn-và-đầu-ra).
-- HTTP client xác minh TLS. Với CA riêng, cấu hình `HPT_SIEM_CA_BUNDLE` và CA của trình duyệt. `allow_http: true` chỉ dùng khi người dùng chấp nhận truy cập HTTP. HTTP truyền cookie mà không mã hóa ở lớp ứng dụng.
+- Với truy vấn log phù hợp và credential đã gắn, MCP ưu tiên Elasticsearch trực tiếp rồi mới thử Kibana REST. `HPT_check_alerts` đọc qua Detection Engine rồi thử Console Proxy nếu API đầu không khả dụng. Với đúng lỗi Kibana báo Console Proxy không khả dụng cho client thông thường, transport thử lại một lần cùng yêu cầu đọc với header nội bộ của Kibana; kết quả ghi `consoleInternalOriginUsed`. Discover trong browser riêng là đường dự phòng cho truy vấn tương thích khi REST vẫn bị chặn. Dùng `backend: "api"` nếu cần giới hạn ở REST. [Danh sách endpoint và thứ tự gọi](docs/mcp.md#đường-truy-vấn-và-đầu-ra).
+- Tool xác minh TLS theo mặc định. Với CA riêng, cấu hình `HPT_SIEM_CA_BUNDLE` và CA của trình duyệt. Nếu người dùng chấp thuận ngoại lệ, `skip_tls_verify: true` chỉ áp dụng cho đăng ký HTTPS đã chọn. Đặt `false` để bật lại xác minh. `allow_http: true` chỉ dùng khi người dùng chấp nhận truy cập HTTP. HTTP truyền cookie hoặc API key mà không mã hóa trên mạng.
 - Đã xác minh đăng nhập qua VPN và đọc alert qua Detection Engine trên Kibana 8.14.3, 9.3.1, 9.4.2 và 9.5.6. Quyền đọc alert, dùng Console, Agent Builder và Discover cần kiểm tra theo từng hệ thống. Dùng `HPT_check_query` với nguồn cụ thể để kiểm tra các đường REST. SSO, client certificate, forward proxy và schema alert legacy chưa được xác nhận trực tiếp.
 
 ## Kiểm thử và giấy phép

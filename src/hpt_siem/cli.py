@@ -3,6 +3,7 @@ import http.client
 import json
 import sys
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 from .http import Client, protected_routes, verify
 from .model import Error, identifier, invalid, parse_target
@@ -51,11 +52,30 @@ def parser():
     register.add_argument("--id", required=True)
     register.add_argument("--context", default="default")
     register.add_argument("--allow-http", action="store_true")
+    tls = register.add_mutually_exclusive_group()
+    tls.add_argument("--skip-tls-verify", dest="skip_tls_verify", action="store_true", default=None)
+    tls.add_argument("--verify-tls", dest="skip_tls_verify", action="store_false")
     add("list-siems", "List registered deployments.")
-    signin = add("login", "Open a dedicated browser and verify the new session.")
+    signin = add("login", "Choose browser sign-in or enter an API key in a local dashboard.")
     target_options(signin)
+    signin.add_argument("--method", choices=("choose", "browser", "api-key"), default="choose")
     signin.add_argument("--browser", choices=("msedge", "chrome", "chromium"), default="msedge")
     signin.add_argument("--login-timeout", type=bounded(10, 900), default=180)
+    elastic_register = add("elastic-register", "Register an explicit Elasticsearch origin for a SIEM.")
+    elastic_register.add_argument("--siem", required=True)
+    elastic_register.add_argument("--url", required=True)
+    elastic_register.add_argument("--allow-http", action="store_true")
+    elastic_register.add_argument("--skip-tls-verify", action="store_true")
+    elastic_check = add("elastic-check", "Check the registered Elasticsearch endpoint or the same host on port 9200.")
+    elastic_check.add_argument("--siem", required=True)
+    elastic_check.add_argument("--index")
+    elastic_login = add("elastic-login", "Verify an Elasticsearch API key or Bearer token in a local form.")
+    elastic_login.add_argument("--siem", required=True)
+    elastic_login.add_argument("--index", required=True)
+    elastic_login.add_argument("--method", choices=("reuse-api-key", "api-key", "bearer"), required=True)
+    elastic_login.add_argument("--browser", choices=("msedge", "chrome", "chromium"), default="msedge")
+    elastic_login.add_argument("--login-timeout", type=bounded(10, 900), default=180)
+    add("elastic-logout", "Remove only the direct Elasticsearch credential.").add_argument("--siem", required=True)
     target_options(add("status", "Verify the saved session and report the Kibana version when available."), url=False)
     add("health", "Read Kibana health without using a saved session.").add_argument("--siem", required=True)
     target_options(add("logout", "Remove the selected local session."), url=False)
@@ -95,7 +115,8 @@ def parser():
         cmd.add_argument("--source", action="append", default=[], metavar="FIELD")
         cmd.add_argument("--fields", action="append", default=[], metavar="FIELD")
         cmd.add_argument("--coverage-note", choices=("subset",))
-        cmd.add_argument("--backend", choices=("auto", "api", "discover"), default="api",
+        cmd.add_argument("--backend", choices=("auto", "api", "discover", "elasticsearch") if name == "query"
+                         else ("auto", "api", "discover"), default="api",
                          help="REST only, Discover only, or REST first with Discover fallback.")
         if name == "query":
             source = cmd.add_mutually_exclusive_group(required=True)
@@ -124,8 +145,9 @@ def session(store, target):
         generation, record = store.load(target)
         if not record:
             raise Error("login_required", "No local session is registered for this SIEM. Run login first.")
-        with Client(target, record["cookies"]) as client:
-            if not client.records():
+        api_key = record.get("api_key") if record.get("auth_method") == "api_key" else None
+        with Client(target, record.get("cookies", []), api_key=api_key) as client:
+            if not client.records() and not api_key:
                 raise Error("login_required", "The local session has expired. Run login again.")
             before = client.records()
             try:
@@ -141,12 +163,31 @@ def browser_login(args, store, target, space):
     return login(store, target, space, args.browser, args.login_timeout)
 
 
+def sign_in(args, store, target, space):
+    from .elastic import detect_after_login
+    method = getattr(args, "method", "browser")
+    if method in {"choose", "api-key"}:
+        from .login_ui import select
+        method, api_key = select(target, method, args.login_timeout, args.browser)
+        if method == "api-key":
+            from .api_key import login as api_key_login
+            return detect_after_login(store, target, api_key_login(store, target, space, api_key))
+    return detect_after_login(store, target, browser_login(args, store, target, space))
+
+
 def execute(args, store):
     command = args.command
     if command == "register":
-        return store.register(parse_target(args.url, args.id, args.context, args.allow_http)).public()
+        target = parse_target(args.url, args.id, args.context, args.allow_http, args.skip_tls_verify is True)
+        return store.register(target, update_tls=args.skip_tls_verify is not None).public()
     if command == "list-siems":
-        return {"siems": store.list()}
+        return {"siems": [{**item, "elasticsearch": store.elastic_endpoint(item["id"])}
+                          for item in store.list()]}
+    if command == "elastic-register":
+        from .elastic import endpoint_url
+        store.get(identifier(args.siem))
+        endpoint = endpoint_url(args.url, allow_http=args.allow_http, skip_tls_verify=args.skip_tls_verify)
+        return {"siem": args.siem, **store.register_elastic_endpoint(args.siem, endpoint)}
     if getattr(args, "url", None):
         requested = parse_target(args.url, context=args.context, allow_http=args.allow_http)
         target = store.register(requested, use_existing_id=True)
@@ -160,9 +201,29 @@ def execute(args, store):
         from .metadata import health
         with Client(target) as client:
             return health(client)
-    space = identifier(args.space) if args.space else default_space
+    requested_space = getattr(args, "space", None)
+    space = identifier(requested_space) if requested_space else default_space
+    if command in {"elastic-check", "elastic-login", "elastic-logout"}:
+        from .elastic import auth_for, default_endpoint, login as elastic_login, logout as elastic_logout, probe
+        from .http import validate_index
+        endpoint = store.elastic_endpoint(target.id)
+        if command == "elastic-logout":
+            return elastic_logout(store, target)
+        if command == "elastic-check":
+            endpoint = endpoint or default_endpoint(target)
+            index = validate_index(args.index) if args.index else None
+            _, record = store.load(target)
+            return {"siem": target.id, **probe(endpoint, auth_for(record, endpoint), index=index)}
+        if not endpoint:
+            raise Error("unsupported_capability", "Register an Elasticsearch endpoint before saving credentials.")
+        secret = None
+        if args.method != "reuse-api-key":
+            from .login_ui import select
+            ui_target = SimpleNamespace(id=target.id, origin=endpoint["origin"])
+            _, secret = select(ui_target, "elastic-" + args.method, args.login_timeout, args.browser)
+        return elastic_login(store, target, endpoint, args.method, args.index, secret)
     if command == "login":
-        return browser_login(args, store, target, space)
+        return sign_in(args, store, target, space)
     if command == "logout":
         if args.space:
             raise invalid("Logout applies to the whole auth context. Omit --space.")
@@ -170,9 +231,44 @@ def execute(args, store):
     if command in {"query", "list-alerts"}:
         from .search import run_query, search_options, time_bounds
         options = search_options(args)
+        if command == "query" and args.backend == "elasticsearch":
+            from .elastic import ElasticClient, auth_for, default_endpoint, query as elastic_query
+            endpoint = store.elastic_endpoint(target.id) or default_endpoint(target)
+            if not endpoint:
+                raise Error("unsupported_capability", "Register an Elasticsearch endpoint before direct search.")
+            _, record = store.load(target)
+            auth = auth_for(record, endpoint)
+            if not auth:
+                raise Error("login_required", "Verify an Elasticsearch credential with elastic-login first.")
+            with ElasticClient(endpoint, auth) as client:
+                return elastic_query(client, target, args, options)
+        direct_query = None
+        if (command == "query" and args.backend == "auto" and args.api == "auto"
+                and args.index and options[2] in {"dsl", "lucene", "esql"}):
+            from .elastic import ElasticClient, auth_for, query as elastic_query
+            from .elastic import default_endpoint
+            endpoint = store.elastic_endpoint(target.id) or default_endpoint(target)
+            if endpoint:
+                _, direct_record = store.load(target)
+                direct_auth = auth_for(direct_record, endpoint)
+                if direct_auth:
+                    def direct_query():
+                        with ElasticClient(endpoint, direct_auth) as direct_client:
+                            return elastic_query(direct_client, target, args, options)
+        direct_error = None
+        if direct_query:
+            try:
+                return direct_query()
+            except Error as exc:
+                if exc.code not in {"network_unreachable", "timeout", "tls_error", "login_required",
+                                    "permission_denied", "search_target_not_found", "request_rejected",
+                                    "unsupported_capability", "partial_results"}:
+                    raise
+                direct_error = exc.code
         try:
             with session(store, target) as (client, _):
-                return run_query(client, space, args, options)
+                result = run_query(client, space, args, options)
+                return {**result, "elasticsearchFallback": direct_error} if direct_error else result
         except Error as exc:
             if exc.code != "login_required" or not args.interactive:
                 raise
@@ -188,14 +284,48 @@ def execute(args, store):
             return rules(client, space, args)
         if command in {"check-query", "list-data-streams"}:
             from .capabilities import check_query, list_data_streams
-            return check_query(client, space, args) if command == "check-query" else list_data_streams(client, space, args)
+            if command == "list-data-streams":
+                return list_data_streams(client, space, args)
+            result = check_query(client, space, args)
+            from .elastic import auth_for, default_endpoint, probe
+            endpoint = store.elastic_endpoint(target.id) or default_endpoint(target)
+            auth = auth_for(record, endpoint)
+            if auth:
+                try:
+                    direct = probe(endpoint, auth, index=result["index"])
+                    result["directElasticsearch"] = {
+                        "endpoint": endpoint["origin"], "authenticated": True,
+                        "indexRead": direct.get("indexRead", "not_checked")}
+                    if direct.get("indexRead") == "verified":
+                        result["verifiedChoices"]["filter"] = result["verifiedChoices"]["filter"] or "dsl"
+                except Error as exc:
+                    result["directElasticsearch"] = {"endpoint": endpoint["origin"], "state": exc.code,
+                                                    "indexRead": "unverified"}
+            else:
+                result["directElasticsearch"] = {"endpoint": endpoint["origin"],
+                                                "authenticated": False, "indexRead": "not_checked"}
+            return result
         if command == "status":
             routes = record["probes"]
             if space != record["space"]:
                 with Client(target) as anonymous:
                     routes = protected_routes(anonymous, space)
             route = verify(client, space, routes)
-            return metadata(client, space, args, route)
+            from .elastic import auth_for, default_endpoint, probe
+            endpoint = store.elastic_endpoint(target.id) or default_endpoint(target)
+            auth = auth_for(record, endpoint)
+            direct = {"endpoint": endpoint["origin"], "authenticated": False,
+                      "indexRead": "not_checked"}
+            if auth:
+                try:
+                    direct.update({key: value for key, value in probe(endpoint, auth).items()
+                                   if key in {"authenticated", "version", "reachable"}})
+                except Error as exc:
+                    direct["state"] = exc.code
+            return {**metadata(client, space, args, route),
+                    "authMethod": record.get("auth_method", "browser"),
+                    "discoverAvailable": bool(client.records()),
+                    "elasticsearch": direct}
         return metadata(client, space, args)
 
 

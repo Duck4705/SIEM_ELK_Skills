@@ -26,6 +26,9 @@ class Store:
                 id TEXT PRIMARY KEY, binding TEXT UNIQUE NOT NULL, config TEXT NOT NULL,
                 generation INTEGER NOT NULL DEFAULT 0, encrypted BLOB
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS elastic_endpoints (
+                siem_id TEXT PRIMARY KEY, config TEXT NOT NULL
+            )""")
 
     @contextmanager
     def db(self):
@@ -44,18 +47,19 @@ class Store:
         except Timeout:
             raise Error("session_busy", "The local session is busy. Retry the operation.") from None
 
-    def register(self, target, use_existing_id=False):
+    def register(self, target, use_existing_id=False, *, update_tls=False):
         with self.locked("registry"), self.db() as db:
             row = db.execute("SELECT config FROM targets WHERE binding = ?", (target.lock_key,)).fetchone()
             if row:
                 existing = Target(**json.loads(row[0]))
                 if existing.id != target.id and not use_existing_id:
                     raise Error("target_conflict", "This deployment and auth context already have a SIEM ID.")
-                if target.allow_http and not existing.allow_http:
-                    existing = replace(existing, allow_http=True)
+                updated = replace(existing, allow_http=existing.allow_http or target.allow_http,
+                                  skip_tls_verify=target.skip_tls_verify if update_tls else existing.skip_tls_verify)
+                if updated != existing:
                     db.execute("UPDATE targets SET config = ? WHERE id = ?",
-                               (json.dumps(existing.public()), existing.id))
-                return existing
+                               (json.dumps(updated.public()), existing.id))
+                return updated
             try:
                 db.execute("INSERT INTO targets (id, binding, config) VALUES (?, ?, ?)",
                            (target.id, target.lock_key, json.dumps(target.public())))
@@ -69,6 +73,19 @@ class Store:
         if not row:
             raise Error("unknown_siem", "Register a Kibana URL or select an existing SIEM ID.")
         return Target(**json.loads(row[0]))
+
+    def elastic_endpoint(self, siem_id):
+        with self.db() as db:
+            row = db.execute("SELECT config FROM elastic_endpoints WHERE siem_id = ?", (siem_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def register_elastic_endpoint(self, siem_id, config):
+        self.get(siem_id)
+        with self.locked("registry"), self.db() as db:
+            db.execute("INSERT INTO elastic_endpoints (siem_id, config) VALUES (?, ?) "
+                       "ON CONFLICT(siem_id) DO UPDATE SET config = excluded.config",
+                       (siem_id, json.dumps(config)))
+        return config
 
     def list(self):
         with self.db() as db:

@@ -34,7 +34,7 @@ def login(store, target, space, channel, timeout):
             browser = playwright.chromium.launch(
                 channel=None if channel == "chromium" else channel, headless=False, timeout=15000)
             try:
-                context = browser.new_context(accept_downloads=False)
+                context = browser.new_context(accept_downloads=False, ignore_https_errors=target.skip_tls_verify)
                 page = context.new_page()
                 opened = True
                 print("Login window opened. Complete sign-in in the browser.", file=sys.stderr, flush=True)
@@ -66,9 +66,14 @@ def login(store, target, space, channel, timeout):
                                         raise Error("browser_closed", "The login window closed before the session was saved.")
                                     if time.monotonic() >= deadline:
                                         break
+                                    _, previous = store.load(target)
                                     store.save(target, generation, {"cookies": candidate.records(),
-                                               "space": space, "probes": routes}, replace=True)
-                                return {"siem": target.id, "space": space, "authenticated": True, "probe": probe}
+                                               "api_key": (previous or {}).get("api_key"),
+                                               "elastic_auth": (previous or {}).get("elastic_auth"),
+                                               "auth_method": "browser", "space": space,
+                                               "probes": routes}, replace=True)
+                                return {"siem": target.id, "space": space, "authenticated": True,
+                                        "authMethod": "browser", "probe": probe}
                     time.sleep(1)
                 result = "login_timeout"
                 if last_error and last_error.code in {"network_unreachable", "tls_error", "permission_denied"}:

@@ -35,6 +35,7 @@ class Target:
     space: str
     context: str
     allow_http: bool
+    skip_tls_verify: bool = False
 
     @property
     def prefix(self):
@@ -56,7 +57,7 @@ class Target:
         return asdict(self)
 
 
-def parse_target(url, siem_id=None, context="default", allow_http=False):
+def parse_target(url, siem_id=None, context="default", allow_http=False, skip_tls_verify=False):
     if any(ord(char) < 33 or ord(char) > 126 for char in url) or "\\" in url:
         raise invalid("Use a canonical ASCII Kibana URL.")
     try:
@@ -67,6 +68,8 @@ def parse_target(url, siem_id=None, context="default", allow_http=False):
     if (parts.scheme not in {"http", "https"} or not host or not re.fullmatch(r"[a-z0-9.:-]+", host)
             or parts.username is not None or parts.password is not None or port == 0):
         raise invalid("Use an HTTP(S) Kibana URL without credentials.")
+    if skip_tls_verify and parts.scheme != "https":
+        raise invalid("Certificate verification can only be skipped for HTTPS registrations.")
     host = "[" + host + "]" if ":" in host else host
     default_port = 80 if parts.scheme == "http" else 443
     origin = f"{parts.scheme}://{host}" + (f":{port}" if port and port != default_port else "")
@@ -88,4 +91,4 @@ def parse_target(url, siem_id=None, context="default", allow_http=False):
     identifier(context)
     digest = hashlib.sha256(f"{origin}{base_path}\n{context}".encode()).hexdigest()
     return Target(identifier(siem_id) if siem_id else "siem-" + digest[:16],
-                  origin, base_path, space, context, allow_http and parts.scheme == "http")
+                  origin, base_path, space, context, allow_http and parts.scheme == "http", skip_tls_verify)

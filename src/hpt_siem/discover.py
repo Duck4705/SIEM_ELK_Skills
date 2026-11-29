@@ -81,7 +81,7 @@ def discover_query(client, space, args, options):
         state = f"(query:(esql:{rison_string(query)}))"
         url = discover_url(client, space, start, end, state)
         table = use_browser(client, args, url, lambda page: esql_ui(page, client, url, query, args.timeout))
-        secrets = [item["value"] for item in before + client.records() if item["value"]]
+        secrets = client.secrets() + [item["value"] for item in before if item["value"]]
         return format_esql(*table, fields, secrets, args.limit, context)
     mode = "kuery" if language == "kql" else "lucene"
     columns = ",".join(map(rison_string, fields))
@@ -89,13 +89,16 @@ def discover_query(client, space, args, options):
              f"sort:!(!({rison_string(timestamp)},desc)),columns:!({columns}))")
     url = discover_url(client, space, start, end, state)
     payload = use_browser(client, args, url, lambda page: search_ui(page, client, url, index, args.timeout))
-    result = format_result(payload, args, before + client.records(), False, fields)
+    secret_records = [{"value": client.api_key}] if client.api_key else []
+    result = format_result(payload, args, before + client.records() + secret_records, False, fields)
     # Discover owns server-side sampling. The tool makes no promises about subsequent pages.
     result["nextOffset"] = None
     return {**context, **result}
 
 
 def use_browser(client, args, url, task):
+    if not client.records():
+        raise Error("browser_login_required", "Discover requires a browser session. Use HPT_login with method=browser.")
     try:
         from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import TimeoutError as PlaywrightTimeout
@@ -112,7 +115,8 @@ def use_browser(client, args, url, task):
                 channel=None if args.browser == "chromium" else args.browser, headless=True, timeout=15000)
             try:
                 opened = True
-                context = browser.new_context(accept_downloads=False, viewport={"width": 1920, "height": 1080})
+                context = browser.new_context(accept_downloads=False, viewport={"width": 1920, "height": 1080},
+                                              ignore_https_errors=client.target.skip_tls_verify)
                 for record in client.records():
                     data = {key: record[key] for key in ("name", "value", "domain", "path", "secure")}
                     if record["expires"] is not None:

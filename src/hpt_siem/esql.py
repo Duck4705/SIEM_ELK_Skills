@@ -84,7 +84,7 @@ def build_esql(args, options, index, timestamp):
 def query_esql(client, space, args, options):
     index, timestamp, view_id = resolve_source(client, space, args)
     query, fields, start, end = build_esql(args, options, index, timestamp)
-    secrets = [record["value"] for record in client.records() if record["value"]]
+    secrets = client.secrets()
     adapter = "console" if args.api == "auto" else args.api
     try:
         columns, rows, partial = call_esql(client, space, query, adapter, args.timeout)
@@ -98,6 +98,7 @@ def query_esql(client, space, args, options):
         "siem": client.target.id, "space": space, "index": index, "dataViewId": view_id,
         "timeField": timestamp, "start": start, "end": end, "language": "esql", "adapter": adapter,
         "coverageRestricted": args.coverage_note == "subset",
+        "consoleInternalOriginUsed": adapter == "console" and client.console_internal_origin_used,
     })
 
 

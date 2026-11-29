@@ -19,7 +19,7 @@ def project_rule(payload, names, secrets):
 
 def rules(client, space, args):
     context = {"siem": client.target.id, "space": space, "adapter": "detection-engine"}
-    secrets = [cookie["value"] for cookie in client.records() if cookie["value"]]
+    secrets = client.secrets()
     if args.command == "list-rules":
         payload = client.call("rules_list", space, query_params={"page": args.page, "per_page": args.limit})
         secrets += [cookie["value"] for cookie in client.records() if cookie["value"]]

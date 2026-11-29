@@ -93,6 +93,7 @@ def check_query(client, space, args):
         "preferredLanguages": {"filter": "kql", "stats": "esql"},
         "verifiedChoices": {"filter": suggested_filter,
                             "stats": "esql" if index and languages["esql"]["verifiedApi"] else None},
+        "consoleInternalOriginUsed": client.console_internal_origin_used,
         "languages": languages,
         "apis": {
             "console": {"kibana": "POST /api/console/proxy", "elasticsearch": ["POST <index>/_search", "POST /_query"],
@@ -117,7 +118,7 @@ def list_data_streams(client, space, args):
     key = "name" if adapter == "console" else "index"
     if not isinstance(items, list) or not all(isinstance(item, dict) and isinstance(item.get(key), str) for item in items):
         raise invalid_response()
-    secrets = [cookie["value"] for cookie in client.records() if cookie["value"]]
+    secrets = client.secrets()
     names = sorted({item[key] for item in items if len(item[key]) <= 255 and not any(
         secret in item[key] for secret in secrets)})
     end = args.offset + args.limit

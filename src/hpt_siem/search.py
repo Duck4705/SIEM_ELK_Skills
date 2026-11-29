@@ -292,8 +292,10 @@ def search(client, space, args, options):
     payload, adapter, fallback = search_payload(client, space, args, index, body)
     context = {"siem": client.target.id, "space": space, "index": index, "dataViewId": view_id,
                "timeField": timestamp, "start": start, "end": end, "adapter": adapter, "language": language, **fallback,
-               "coverageRestricted": args.coverage_note == "subset"}
-    return {**context, **format_result(payload, args, before + client.records(), source, fields)}
+               "coverageRestricted": args.coverage_note == "subset",
+               "consoleInternalOriginUsed": adapter == "console" and client.console_internal_origin_used}
+    secret_records = ([{"value": client.api_key}] if client.api_key else before + client.records())
+    return {**context, **format_result(payload, args, secret_records, source, fields)}
 
 
 def project(value, names):

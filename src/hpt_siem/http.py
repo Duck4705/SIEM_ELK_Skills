@@ -49,8 +49,10 @@ def cookie_record(cookie):
 
 
 class Client:
-    def __init__(self, target, records=()):
+    def __init__(self, target, records=(), api_key=None):
         self.target = target
+        self.api_key = api_key
+        self.console_internal_origin_used = False
         self.host = urlsplit(target.origin).hostname
         self.jar = RequestsCookieJar(policy=DefaultCookiePolicy(
             strict_ns_domain=DefaultCookiePolicy.DomainStrictNonDomain))
@@ -86,7 +88,24 @@ class Client:
         return sorted((cookie_record(cookie) for cookie in self.jar),
                       key=lambda item: (item["domain"], item["path"], item["name"]))
 
+    def secrets(self):
+        if self.api_key:
+            return [self.api_key]
+        return [cookie["value"] for cookie in self.records() if cookie["value"]]
+
     def call(self, route, space="default", *, view_id=None, index=None, body=None, query_params=None, timeout=10):
+        options = {"view_id": view_id, "index": index, "body": body,
+                   "query_params": query_params, "timeout": timeout}
+        try:
+            return self._call(route, space, internal_origin=False, **options)
+        except Error as exc:
+            if route not in CONSOLE_ROUTES or not (exc.details or {}).get("internalOriginRetry"):
+                raise
+            result = self._call(route, space, internal_origin=True, **options)
+            self.console_internal_origin_used = True
+            return result
+
+    def _call(self, route, space, *, view_id, index, body, query_params, timeout, internal_origin):
         endpoint, scoped = ROUTES[route]
         if route == "view":
             endpoint += segment(view_id)
@@ -109,20 +128,25 @@ class Client:
         elif route in {"rules_list", "rule_detail"}:
             params = query_params
         url = self.target.prefix + path
-        prepared = requests.Request(method, url, params=params, json=body, headers={
-            "Accept": "application/json", "kbn-xsrf": "hpt-siem",
-        }).prepare()
+        headers = {"Accept": "application/json", "kbn-xsrf": "true" if internal_origin else "hpt-siem"}
+        if internal_origin:
+            headers["x-elastic-internal-origin"] = "kibana"
+        prepared = requests.Request(method, url, params=params, json=body, headers=headers).prepare()
         if prepared.url.split("?", 1)[0] != url:
             raise Error("invalid_input", "The normalized URL does not match the approved route.")
-        cookie = get_cookie_header(self.jar, prepared)
-        if cookie:
+        cookie = get_cookie_header(self.jar, prepared) if not self.api_key else None
+        if cookie or self.api_key:
             if self.target.origin.startswith("http:") and not self.target.allow_http:
                 raise Error("insecure_transport", "Credentialed HTTP requires explicit --allow-http at registration.")
-            prepared.headers["Cookie"] = cookie
+            if self.api_key:
+                prepared.headers["Authorization"] = "ApiKey " + self.api_key
+            else:
+                prepared.headers["Cookie"] = cookie
         deadline = time.monotonic() + timeout
         try:
             with self.adapter.send(prepared, stream=True, timeout=(min(5, timeout), timeout),
-                                   verify=os.environ.get("HPT_SIEM_CA_BUNDLE") or True, proxies={}) as response:
+                                   verify=False if self.target.skip_tls_verify else (
+                                       os.environ.get("HPT_SIEM_CA_BUNDLE") or True), proxies={}) as response:
                 status = response.status_code
                 layer = "kibana"
                 if status == 200 and route in CONSOLE_ROUTES:
@@ -133,7 +157,7 @@ class Client:
                 if 300 <= response.status_code < 400:
                     self.redirect(response, url, space)
                 if status in {401, 403, 404, 405}:
-                    if status in {401, 403}:
+                    if status in {401, 403} and not self.api_key:
                         extract_cookies_to_jar(self.jar, prepared, response.raw)
                     code = {401: "login_required" if layer == "kibana" else "permission_denied",
                             403: "permission_denied", 404: "route_not_found",
@@ -141,12 +165,13 @@ class Client:
                     raise Error(code, "The approved API rejected the request or is unavailable.", details)
                 if status != 200:
                     if route in CONSOLE_ROUTES | {"esql_tool", "alert_search"} and status in {400, 500, 502, 503}:
-                        self.search_error(response, deadline, details, route)
+                        self.search_error(response, deadline, details, route, internal_origin)
                     code = {400: "request_rejected", 408: "timeout", 429: "rate_limited", 501: "unsupported_capability",
                             502: "upstream_error", 503: "upstream_error", 504: "timeout"}.get(status, "upstream_error")
                     raise Error(code, f"The approved API returned HTTP {status}.", details)
                 payload = read_json(response, deadline)
-                extract_cookies_to_jar(self.jar, prepared, response.raw)
+                if not self.api_key:
+                    extract_cookies_to_jar(self.jar, prepared, response.raw)
                 return payload
         except requests.exceptions.SSLError:
             raise Error("tls_error", "TLS verification failed. Configure the approved private CA if needed.") from None
@@ -157,15 +182,22 @@ class Client:
         except (ValueError, UnicodeError, RecursionError):
             raise Error("invalid_response", "The approved API returned invalid JSON.") from None
 
-    def search_error(self, response, deadline, details, route):
+    def search_error(self, response, deadline, details, route, internal_origin=False):
         try:
             data = read_json(response, deadline)
         except (Error, ValueError, UnicodeError, RecursionError):
             return
         error = data.get("error") if isinstance(data, dict) else None
         message = data.get("message") if isinstance(data, dict) else None
+        if (route in CONSOLE_ROUTES and not internal_origin and details["httpStatus"] == 400
+                and isinstance(message, str) and
+                "uri [/api/console/proxy] with method [post] exists but is not available with the current configuration"
+                in message.lower()):
+            raise Error("unsupported_capability", "Kibana requires its internal Console request header.",
+                        {**details, "internalOriginRetry": True})
         if details["httpStatus"] == 400 and isinstance(message, str) and (
             "this api is not available in the current configuration" in message.lower()
+            or "exists but is not available with the current configuration" in message.lower()
             or ("access to internal" in message.lower() and "api" in message.lower())
         ):
             raise Error("unsupported_capability", "Kibana does not expose this API to external clients.", details)
@@ -183,7 +215,7 @@ class Client:
                     raise Error("unsupported_language", "Elasticsearch does not recognize the native KQL query clause.", details)
         failures = error.get("failed_shards") if isinstance(error, dict) else None
         if isinstance(failures, list) and failures:
-            secrets = [cookie["value"] for cookie in self.records() if cookie["value"]]
+            secrets = self.secrets()
             raise Error("search_failed", "Search failed. Review the shard failure types.", {
                 **details,
                 "reportedShardFailureGroups": len(failures),

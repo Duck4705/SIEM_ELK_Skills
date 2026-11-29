@@ -76,6 +76,9 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
                     "HPT_register_siem", "HPT_login", "HPT_logout",
                 })
                 self.assertIn("query", tools["HPT_query"].inputSchema["properties"])
+                self.assertEqual(tools["HPT_login"].inputSchema["properties"]["method"]["enum"],
+                                 ["choose", "browser", "api-key"])
+                self.assertIn("elasticsearch", tools["HPT_query"].inputSchema["properties"]["backend"]["enum"])
                 self.assertTrue(tools["HPT_query"].annotations.readOnlyHint)
                 props = tools["HPT_check_alerts"].inputSchema["properties"]
                 self.assertEqual(props["api"]["enum"], ["auto", "detection-engine", "console"])
@@ -85,6 +88,11 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.structuredContent["data"]["space"], "soc")
                 result = await session.call_tool("HPT_list_siems", {})
                 self.assertEqual(result.structuredContent["data"]["siems"][0]["id"], "demo")
+                registration = {"url": "https://siem.example.org/s/soc/", "siem": "demo"}
+                for options, expected in (({"skip_tls_verify": True}, True), ({}, True),
+                                          ({"skip_tls_verify": False}, False)):
+                    result = await session.call_tool("HPT_register_siem", {**registration, **options})
+                    self.assertIs(result.structuredContent["data"]["skip_tls_verify"], expected)
                 result = await session.call_tool("HPT_query", {"siem": "demo", "index": "logs-*",
                                                             "query": {"query": {"match_all": {}}}})
                 self.assertEqual(result.structuredContent["code"], "login_required")

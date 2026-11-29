@@ -14,6 +14,7 @@ except ImportError:
 
 Result = dict[str, Any]
 Backend = Literal["auto", "api", "discover"]
+QueryBackend = Literal["auto", "api", "discover", "elasticsearch"]
 Browser = Literal["msedge", "chrome", "chromium"]
 Language = Literal["kql", "esql", "dsl", "lucene"]
 Severity = Literal["low", "medium", "high", "critical"]
@@ -50,9 +51,9 @@ async def query(siem: str, query: str | dict[str, Any] | None = None, *,
                 last_minutes: int | None = None, start: str | None = None, end: str | None = None,
                 limit: int = 5, fields: list[str] | None = None, source: list[str] | None = None,
                 offset: int = 0, timeout: int = 10, time_field: str | None = None,
-                backend: Backend = "auto", api: Literal["auto", "console", "agent-builder"] = "auto",
+                backend: QueryBackend = "auto", api: Literal["auto", "console", "agent-builder"] = "auto",
                 coverage_note: Literal["subset"] | None = None, browser: Browser = "msedge") -> Result:
-    """Search logs with KQL, Lucene, ES|QL or Search DSL. Auto tries Kibana REST first and uses Discover for compatible queries if needed. Use backend=api for REST only."""
+    """Search logs with KQL, Lucene, ES|QL or Search DSL. Use backend=elasticsearch for a registered direct endpoint and a verified credential; direct Elasticsearch does not accept KQL."""
     options = window(locals().copy(), 5)
     expression = options.pop("query")
     if isinstance(expression, str):
@@ -68,7 +69,7 @@ async def check_alerts(siem: str, *, space: str | None = None, alert_id: str | N
                        backend: Backend = "auto",
                        api: Literal["auto", "detection-engine", "console"] = "auto",
                        browser: Browser = "msedge") -> Result:
-    """Read Security Alerts by newest timestamp or exact ID. Auto prefers Detection Engine, then Console for unsupported API routes, then Discover when eligible."""
+    """Read Security Alerts by newest timestamp or exact ID, including building blocks. For regular alerts only, query the space alert alias with DSL must_not exists on kibana.alert.building_block_type. Auto prefers Detection Engine, then Console for unsupported API routes, then Discover when eligible."""
     return await call("list-alerts", window(locals().copy(), 1440))
 
 
@@ -76,6 +77,29 @@ async def check_query(siem: str, *, space: str | None = None, index: str | None 
                       data_view_id: str | None = None) -> Result:
     """Probe query languages, API routes and source read access without returning documents."""
     return await call("check-query", locals())
+
+
+async def check_elasticsearch(siem: str, *, index: str | None = None) -> Result:
+    """Check a registered Elasticsearch endpoint, or only the SIEM host on default port 9200. With index, verify read access if a direct credential was saved."""
+    return await call("elastic-check", locals())
+
+
+async def register_elasticsearch(siem: str, url: str, *, allow_http: bool = False,
+                                 skip_tls_verify: bool = False) -> Result:
+    """Bind one explicit Elasticsearch origin to a registered SIEM. Credentials are never forwarded until separately verified for this exact origin."""
+    return await call("elastic-register", locals())
+
+
+async def login_elasticsearch(siem: str, index: str, *,
+                              method: Literal["reuse-api-key", "api-key", "bearer"] = "reuse-api-key",
+                              browser: Browser = "msedge", login_timeout: int = 180) -> Result:
+    """Verify direct index read. Reuse a saved Kibana API key only after this explicit call, or enter an API key/Bearer token in a local window; never pass secrets as tool arguments."""
+    return await call("elastic-login", locals())
+
+
+async def logout_elasticsearch(siem: str) -> Result:
+    """Remove only the locally stored direct Elasticsearch credential binding."""
+    return await call("elastic-logout", locals())
 
 
 async def list_siems() -> Result:
@@ -119,14 +143,18 @@ async def list_data_streams(siem: str, *, space: str | None = None, limit: int =
     return await call("list-data-streams", locals())
 
 
-async def register_siem(url: str, siem: str, *, context: str = "default", allow_http: bool = False) -> Result:
-    """Register a user-provided Kibana URL locally. Set allow_http only for an approved HTTP deployment."""
-    return await call("register", {"url": url, "id": siem, "context": context, "allow_http": allow_http})
+async def register_siem(url: str, siem: str, *, context: str = "default", allow_http: bool = False,
+                        skip_tls_verify: bool | None = None) -> Result:
+    """Register a Kibana URL. Set skip_tls_verify only with user approval. Explicit false restores verification."""
+    return await call("register", {"url": url, "id": siem, "context": context, "allow_http": allow_http,
+                                   "skip_tls_verify": skip_tls_verify is True,
+                                   "verify_tls": skip_tls_verify is False})
 
 
 async def login(siem: str, *, space: str | None = None, browser: Browser = "msedge",
-                login_timeout: int = 180) -> Result:
-    """Open a dedicated browser for the user to sign in. Call only when the user is ready to interact."""
+                login_timeout: int = 180,
+                method: Literal["choose", "browser", "api-key"] = "choose") -> Result:
+    """Open a dedicated login window. Default method=choose shows Kibana and API-key options; browser opens Kibana directly; api-key opens a local form. Never pass credentials in MCP arguments."""
     return await call("login", locals())
 
 
