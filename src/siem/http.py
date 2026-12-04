@@ -128,7 +128,7 @@ class Client:
         elif route in {"rules_list", "rule_detail"}:
             params = query_params
         url = self.target.prefix + path
-        headers = {"Accept": "application/json", "kbn-xsrf": "true" if internal_origin else "hpt-siem"}
+        headers = {"Accept": "application/json", "kbn-xsrf": "true" if internal_origin else "siem"}
         if internal_origin:
             headers["x-elastic-internal-origin"] = "kibana"
         prepared = requests.Request(method, url, params=params, json=body, headers=headers).prepare()
@@ -146,7 +146,7 @@ class Client:
         try:
             with self.adapter.send(prepared, stream=True, timeout=(min(5, timeout), timeout),
                                    verify=False if self.target.skip_tls_verify else (
-                                       os.environ.get("HPT_SIEM_CA_BUNDLE") or True), proxies={}) as response:
+                                       os.environ.get("SIEM_CA_BUNDLE") or True), proxies={}) as response:
                 status = response.status_code
                 layer = "kibana"
                 if status == 200 and route in CONSOLE_ROUTES:

@@ -114,7 +114,7 @@ class ElasticClient:
         try:
             with self.adapter.send(prepared, stream=True, timeout=(min(timeout, 5), timeout),
                                    proxies={}, verify=False if self.endpoint["skip_tls_verify"] else (
-                                       os.environ.get("HPT_SIEM_CA_BUNDLE") or True)) as response:
+                                       os.environ.get("SIEM_CA_BUNDLE") or True)) as response:
                 if 300 <= response.status_code < 400:
                     raise Error("redirect_blocked", "Elasticsearch returned a redirect; credentials were not forwarded.")
                 payload = read_json(response, time.monotonic() + timeout)

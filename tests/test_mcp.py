@@ -10,9 +10,9 @@ try:
 except ImportError:
     ClientSession = None
 
-from hpt_siem.mcp_server import arguments
-from hpt_siem.discover import alert_expression, hit_matches_source, responses, rison_string
-from hpt_siem.search import search_options
+from siem.mcp_server import arguments
+from siem.discover import alert_expression, hit_matches_source, responses, rison_string
+from siem.search import search_options
 
 
 class ToolArgumentsTests(unittest.TestCase):
@@ -47,7 +47,7 @@ class ToolArgumentsTests(unittest.TestCase):
                 return [{"stage": "pending"}]
             return [{"stage": "done"}]
 
-        with patch("hpt_siem.discover.response_json", side_effect=read):
+        with patch("siem.discover.response_json", side_effect=read):
             messages = responses(Mock(), queued, 1)
             self.assertEqual(next(messages), {"stage": "pending"})
             self.assertEqual(next(messages), {"stage": "done"})
@@ -64,40 +64,40 @@ class ToolArgumentsTests(unittest.TestCase):
 class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
     async def test_tool_discovery_and_typed_calls_over_stdio(self):
         with tempfile.TemporaryDirectory() as state:
-            params = StdioServerParameters(command=sys.executable, args=["-m", "hpt_siem.mcp_server"],
-                                           env={**os.environ, "HPT_SIEM_DATA_DIR": state})
+            params = StdioServerParameters(command=sys.executable, args=["-m", "siem.mcp_server"],
+                                           env={**os.environ, "SIEM_DATA_DIR": state})
             async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
                 await session.initialize()
                 tools = {item.name: item for item in (await session.list_tools()).tools}
                 self.assertEqual(set(tools), {
-                    "HPT_query", "HPT_check_alerts", "HPT_check_query", "HPT_list_siems",
-                    "HPT_status", "HPT_health", "HPT_list_rules", "HPT_get_rule",
-                    "HPT_list_spaces", "HPT_list_data_views", "HPT_list_data_streams",
-                    "HPT_register_siem", "HPT_login", "HPT_logout",
+                    "query", "check_alerts", "check_query", "list_siems",
+                    "status", "health", "list_rules", "get_rule",
+                    "list_spaces", "list_data_views", "list_data_streams",
+                    "register_siem", "login", "logout",
                 })
-                self.assertIn("query", tools["HPT_query"].inputSchema["properties"])
-                self.assertEqual(tools["HPT_login"].inputSchema["properties"]["method"]["enum"],
+                self.assertIn("query", tools["query"].inputSchema["properties"])
+                self.assertEqual(tools["login"].inputSchema["properties"]["method"]["enum"],
                                  ["choose", "browser", "api-key"])
-                self.assertIn("elasticsearch", tools["HPT_query"].inputSchema["properties"]["backend"]["enum"])
-                self.assertTrue(tools["HPT_query"].annotations.readOnlyHint)
-                props = tools["HPT_check_alerts"].inputSchema["properties"]
+                self.assertIn("elasticsearch", tools["query"].inputSchema["properties"]["backend"]["enum"])
+                self.assertTrue(tools["query"].annotations.readOnlyHint)
+                props = tools["check_alerts"].inputSchema["properties"]
                 self.assertEqual(props["api"]["enum"], ["auto", "detection-engine", "console"])
                 self.assertEqual(props["backend"]["enum"], ["auto", "api", "discover"])
-                result = await session.call_tool("HPT_register_siem", {"url": "https://siem.example.org/s/soc/", "siem": "demo"})
+                result = await session.call_tool("register_siem", {"url": "https://siem.example.org/s/soc/", "siem": "demo"})
                 self.assertTrue(result.structuredContent["ok"])
                 self.assertEqual(result.structuredContent["data"]["space"], "soc")
-                result = await session.call_tool("HPT_list_siems", {})
+                result = await session.call_tool("list_siems", {})
                 self.assertEqual(result.structuredContent["data"]["siems"][0]["id"], "demo")
                 registration = {"url": "https://siem.example.org/s/soc/", "siem": "demo"}
                 for options, expected in (({"skip_tls_verify": True}, True), ({}, True),
                                           ({"skip_tls_verify": False}, False)):
-                    result = await session.call_tool("HPT_register_siem", {**registration, **options})
+                    result = await session.call_tool("register_siem", {**registration, **options})
                     self.assertIs(result.structuredContent["data"]["skip_tls_verify"], expected)
-                result = await session.call_tool("HPT_query", {"siem": "demo", "index": "logs-*",
+                result = await session.call_tool("query", {"siem": "demo", "index": "logs-*",
                                                             "query": {"query": {"match_all": {}}}})
                 self.assertEqual(result.structuredContent["code"], "login_required")
-                result = await session.call_tool("HPT_check_alerts", {"siem": "demo", "alert_id": "bad/id"})
+                result = await session.call_tool("check_alerts", {"siem": "demo", "alert_id": "bad/id"})
                 self.assertEqual(result.structuredContent["code"], "invalid_input")
-                for name, params in (("HPT_list_rules", {}), ("HPT_get_rule", {"rule_id": "example"})):
+                for name, params in (("list_rules", {}), ("get_rule", {"rule_id": "example"})):
                     result = await session.call_tool(name, {"siem": "demo", **params})
                     self.assertEqual(result.structuredContent["code"], "login_required")

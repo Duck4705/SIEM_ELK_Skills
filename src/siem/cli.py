@@ -12,7 +12,7 @@ from .store import Store
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise invalid("Invalid CLI arguments. Run hpt-siem <command> --help.")
+        raise invalid("Invalid CLI arguments. Run siem <command> --help.")
 
 
 def bounded(low, high):
@@ -40,7 +40,7 @@ def target_options(parser, *, url=True):
 
 
 def parser():
-    root = Parser(prog="hpt-siem", allow_abbrev=False,
+    root = Parser(prog="siem", allow_abbrev=False,
                   description="Investigate a registered Kibana deployment using approved read-only APIs.")
     commands = root.add_subparsers(dest="command", required=True)
 

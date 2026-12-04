@@ -98,7 +98,7 @@ def discover_query(client, space, args, options):
 
 def use_browser(client, args, url, task):
     if not client.records():
-        raise Error("browser_login_required", "Discover requires a browser session. Use HPT_login with method=browser.")
+        raise Error("browser_login_required", "Discover requires a browser session. Use login with method=browser.")
     try:
         from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import TimeoutError as PlaywrightTimeout

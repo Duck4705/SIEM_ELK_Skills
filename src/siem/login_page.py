@@ -37,9 +37,9 @@ input[type=password]:focus{border-color:#1755a5;box-shadow:0 0 0 3px rgba(23,85,
 def _shell(content):
     return ("<!doctype html><html lang='vi'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-            "<title>Đăng nhập SIEM · HPT</title><style>" + STYLE + "</style></head><body>"
+            "<title>Đăng nhập SIEM</title><style>" + STYLE + "</style></head><body>"
             "<header class='topbar'><div class='topbar-inner'><div class='mark' aria-hidden='true'>H</div>"
-            "<div class='brand'>HPT SIEM <span>Đăng nhập bảo mật</span></div></div></header>"
+            "<div class='brand'>SIEM <span>Đăng nhập bảo mật</span></div></div></header>"
             "<main>" + content + "</main></body></html>")
 
 

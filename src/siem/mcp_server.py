@@ -164,19 +164,19 @@ async def logout(siem: str) -> Result:
 
 
 def server():
-    mcp = FastMCP("hpt-siem")
+    mcp = FastMCP("siem")
     read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
     for tool in (query, check_alerts, check_query, list_siems, status, health, list_rules, get_rule,
                  list_spaces, list_data_views, list_data_streams):
-        mcp.add_tool(tool, name=f"HPT_{tool.__name__}", annotations=read_only)
+        mcp.add_tool(tool, name=f"{tool.__name__}", annotations=read_only)
     for tool in (register_siem, login, logout):
-        mcp.add_tool(tool, name=f"HPT_{tool.__name__}")
+        mcp.add_tool(tool, name=f"{tool.__name__}")
     return mcp
 
 
 def main():
     if FastMCP is None:
-        print("Install HPT_SIEM_ELK_Skills with its [mcp] extra.", file=sys.stderr)
+        print("Install SIEM_ELK_Skills with its [mcp] extra.", file=sys.stderr)
         return 1
     server().run(transport="stdio")
     return 0

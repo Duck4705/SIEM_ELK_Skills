@@ -47,8 +47,8 @@ def probe_search(client, space, index, clause):
 
 def probe_esql(client, space, index, adapter):
     try:
-        names, rows, partial = call_esql(client, space, "ROW hpt_probe = 1", adapter, 6)
-        if names != ["hpt_probe"] or rows != [[1]]:
+        names, rows, partial = call_esql(client, space, "ROW siem_probe = 1", adapter, 6)
+        if names != ["siem_probe"] or rows != [[1]]:
             raise invalid_response()
     except Error as exc:
         return failure(exc, False)
@@ -56,8 +56,8 @@ def probe_esql(client, space, index, adapter):
         return {"state": "verified", "indexRead": "not_checked"}
     try:
         names, rows, data_partial = call_esql(
-            client, space, f"FROM {index} | WHERE false | STATS hpt_probe = COUNT(*) | LIMIT 1", adapter, 6)
-        if names != ["hpt_probe"] or rows != [[0]]:
+            client, space, f"FROM {index} | WHERE false | STATS siem_probe = COUNT(*) | LIMIT 1", adapter, 6)
+        if names != ["siem_probe"] or rows != [[0]]:
             raise invalid_response()
     except Error as exc:
         return {**failure(exc, True), "engineProbe": "verified"}

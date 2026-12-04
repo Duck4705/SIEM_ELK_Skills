@@ -16,10 +16,10 @@ from .model import Error, Target
 
 class Store:
     def __init__(self):
-        configured = Path(os.environ.get("HPT_SIEM_DATA_DIR") or user_data_path("HPT_SIEM_ELK_Skills"))
+        configured = Path(os.environ.get("SIEM_DATA_DIR") or user_data_path("SIEM_ELK_Skills"))
         configured.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.root = configured.resolve(strict=True)
-        self.service = "HPT_SIEM_ELK_Skills/" + hashlib.sha256(
+        self.service = "SIEM_ELK_Skills/" + hashlib.sha256(
             os.fsencode(os.path.normcase(self.root))).hexdigest()
         with self.db() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS targets (
