@@ -1,10 +1,12 @@
 # SIEM_ELK_Skills
 
+> **MCP hiện hành:** 16 tool được công bố. `query` ưu tiên Kibana REST, rồi có thể dùng Discover trong Playwright headless khi chọn `backend: "auto"`; nó không mở cửa sổ và không kết nối URL Elasticsearch trực tiếp. `login` vẫn có thể mở browser riêng để người dùng đăng nhập/MFA. Các phần mô tả Elasticsearch trực tiếp bên dưới là tài liệu CLI cũ, không áp dụng cho MCP hiện hành.
+
 Bộ công cụ cho Codex, Claude Code và các agent hỗ trợ MCP để tìm log qua Kibana hoặc Elasticsearch trực tiếp, đọc cảnh báo bảo mật (alert) và tra quy tắc phát hiện (rule) trên Kibana. Bạn có thể yêu cầu agent bằng ngôn ngữ tự nhiên. Agent chọn tool theo chức năng và truyền tham số trực tiếp. Các thao tác điều tra chỉ đọc và dùng quyền của credential đã xác minh.
 
 - [Cài đặt MCP cho Codex và Claude Code](docs/mcp.md)
 - [Elasticsearch trực tiếp: kiểm tra cổng, xác thực và query](docs/elasticsearch.md)
-- [Danh mục 14 tool và quy trình điều tra cho AI](skills/siem-elk-skills/references/tool-workflows.md)
+- [Quy trình điều tra cho AI](skills/siem-elk-skills/references/tool-workflows.md)
 - [CLI dự phòng](docs/cli.md)
 - [Kiểm thử trước vận hành](docs/acceptance.md)
 
@@ -24,7 +26,7 @@ Ví dụ, bạn có thể yêu cầu agent “Lấy 5 alert mới nhất của S
 {"siem":"demo","space":"soc","index":".alerts-security.alerts-soc","backend":"api","api":"console","language":"dsl","last_minutes":1440,"limit":5,"fields":["@timestamp","kibana.alert.rule.name","kibana.alert.severity","kibana.alert.workflow_status","kibana.space_ids"],"query":{"query":{"bool":{"must_not":[{"exists":{"field":"kibana.alert.building_block_type"}}]}}}}
 ```
 
-`check_alerts` đọc cả alert thường và building block; tổng của tool này không phải tổng alert thường. Khi đường query alias không khả dụng, đọc mẫu bằng tool này và báo rõ giới hạn. Truy vấn tùy chỉnh thường chỉ cần truyền KQL, ES|QL, Search DSL hoặc Lucene vào `query`. Nếu chat chưa có MCP, agent dùng lệnh `siem` tương ứng. Script riêng chỉ phù hợp khi các thao tác có sẵn không đáp ứng được yêu cầu hoặc người dùng cần xử lý tùy biến ngoài tool, chẳng hạn định dạng riêng cho hệ thống nhận báo cáo.
+`check_alerts` mặc định lấy alert thường và hỗ trợ lọc theo rule, host, trạng thái, mức độ và thời gian. Đặt `include_building_block: true` khi cần alert phụ. Truy vấn log tùy chỉnh dùng `query` với KQL, ES|QL, Search DSL hoặc Lucene. Nếu chat chưa nạp MCP, cấu hình lại server và mở phiên agent mới; CLI `siem` là đường dự phòng, không cần viết script truy vấn riêng.
 
 ## Bảo mật và tương thích
 

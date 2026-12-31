@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from .http import failure_info, finite_float, reject_constant, validate_index
 from .metadata import data_view, invalid_response
-from .model import Error, invalid, segment
+from .model import Error, invalid, view_segment
 
 
 FIELD = re.compile(r"[@A-Za-z0-9_][@A-Za-z0-9_.-]{0,127}")
@@ -16,6 +16,10 @@ UNSUPPORTED_DSL = {
 }
 MAX_DSL = 65536
 MAX_OUTPUT = 65536
+
+
+def contains_secret(value, secrets):
+    return isinstance(value, str) and any(len(secret) >= 8 and secret in value for secret in secrets)
 
 
 def sensitive(name):
@@ -111,7 +115,7 @@ def search_options(args):
         if args.index:
             validate_index(args.index)
         if args.data_view_id:
-            segment(args.data_view_id)
+            view_segment(args.data_view_id)
         if args.time_field:
             field(args.time_field)
     if args.command != "query":
@@ -167,6 +171,15 @@ def alert_options(args, space):
         filters.append({"terms": {workflow: args.workflow_status}})
     if getattr(args, "alert_id", None):
         filters.append({"ids": {"values": [args.alert_id]}})
+    for option, field_name in (("rule_name", prefix + ".rule.name"),
+                               ("host_name", "host.name")):
+        value = getattr(args, option, None)
+        if value is not None:
+            if not value.strip() or len(value) > 255 or not value.isprintable():
+                raise invalid("Use a printable, nonempty rule or host name of at most 255 characters.")
+            filters.append({"term": {field_name: value}})
+    if not getattr(args, "include_building_block", False) and args.alert_schema == "modern":
+        filters.append({"bool": {"must_not": [{"exists": {"field": "kibana.alert.building_block_type"}}]}})
     if args.alert_schema == "legacy" and "acknowledged" in (args.workflow_status or []):
         raise invalid("The legacy alert adapter supports open and closed workflow states.")
     defaults = ["@timestamp", severity, workflow, prefix + ".rule.name", "event.kind",
@@ -179,11 +192,13 @@ def compact(value, secrets, depth=0):
         return "[truncated]"
     if isinstance(value, dict):
         return {key: compact(item, secrets, depth + 1) for key, item in list(value.items())[:20]
-                if not sensitive(key) and len(key) <= 128 and not any(secret in key for secret in secrets)}
+                if not sensitive(key) and len(key) <= 128
+                and not contains_secret(key, secrets) and not contains_secret(item, secrets)}
     if isinstance(value, list):
-        return [compact(item, secrets, depth + 1) for item in value[:20]]
+        return [compact(item, secrets, depth + 1) for item in value[:20]
+                if not contains_secret(item, secrets)]
     if isinstance(value, str):
-        return "[redacted]" if any(secret in value for secret in secrets) else value[:1024]
+        return None if contains_secret(value, secrets) else value[:1024]
     return value
 
 
@@ -239,14 +254,15 @@ def run_api_query(client, space, args, options):
 
 
 def search_payload(client, space, args, index, body):
-    preferred = (args.command == "list-alerts" and args.api != "console"
+    preferred = (args.command in {"list-alerts", "alert-stats"} and args.api != "console"
                  and not args.alert_index and args.alert_schema == "modern")
     fallback = {}
     if preferred:
         # Older Detection Engine versions accept neither timeout nor a default offset.
-        detection_body = {key: value for key, value in body.items() if key not in {"timeout", "track_total_hits"}}
+        omitted = {"timeout"} if args.command == "alert-stats" else {"timeout", "track_total_hits"}
+        detection_body = {key: value for key, value in body.items() if key not in omitted}
         if not args.offset:
-            detection_body.pop("from")
+            detection_body.pop("from", None)
         try:
             result = client.call("alert_search", space, body=detection_body, timeout=args.timeout + 4)
             return result, "detection-engine", fallback

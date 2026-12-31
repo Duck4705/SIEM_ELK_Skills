@@ -41,6 +41,11 @@ def alert_expression(filters):
     for clause in filters:
         if "ids" in clause:
             expressions.append("_id: " + json.dumps(clause["ids"]["values"][0]))
+        elif "term" in clause:
+            name, value = next(iter(clause["term"].items()))
+            expressions.append(name + ": " + json.dumps(value))
+        elif "bool" in clause:
+            expressions.append("NOT kibana.alert.building_block_type: *")
         else:
             name, values = next(iter(clause["terms"].items()))
             expressions.append(name + ": (" + " OR ".join(map(json.dumps, values)) + ")")
@@ -112,7 +117,8 @@ def use_browser(client, args, url, task):
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
-                channel=None if args.browser == "chromium" else args.browser, headless=True, timeout=15000)
+                channel=None if args.browser == "chromium" else args.browser,
+                headless=True, args=["--disable-http2"], timeout=15000)
             try:
                 opened = True
                 context = browser.new_context(accept_downloads=False, viewport={"width": 1920, "height": 1080},

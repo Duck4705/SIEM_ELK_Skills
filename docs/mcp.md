@@ -1,5 +1,7 @@
 # Dùng SIEM_ELK_Skills qua MCP
 
+> **Chế độ MCP hiện hành:** 16 tool. `query` ưu tiên Kibana REST và có thể chuyển sang Discover trong browser headless khi `backend: "auto"`; không hiện cửa sổ. `backend: "api"` giới hạn REST. `check_alerts` chỉ dùng API. Các tool Elasticsearch trực tiếp không được công bố qua MCP. Browser đăng nhập tương tác chỉ dùng trong thao tác `login`.
+
 MCP server `siem` chạy trên máy của bạn. Khi Codex hoặc Claude Code kết nối, bạn có thể yêu cầu agent bằng ngôn ngữ tự nhiên, chẳng hạn “Tìm 3 log mới nhất trong space SOC của SIEM demo”. Agent gọi tool `query` với các tham số phù hợp. CLI `siem` dùng cùng danh sách SIEM và phiên đăng nhập.
 
 ## Cài đặt
@@ -83,7 +85,7 @@ Dùng `/mcp` để kiểm tra server và `/siem-elk-skills` để gọi skill t�
 ### Xác nhận kết nối
 
 1. Mở phiên mới trong project đã cài. Trong Codex, gõ `$` hoặc mở bộ chọn skill và tìm `SIEM_ELK_Skills`. Trong Claude Code, gõ `/` và tìm `siem-elk-skills`. Nếu chưa thấy, kiểm tra đường dẫn thư mục, rồi khởi động lại agent. [Chọn skill trong Codex](https://developers.openai.com/codex/skills) · [Lệnh skill trong Claude Code](https://code.claude.com/docs/en/skills).
-2. Gõ `/mcp` và kiểm tra server `siem` đã kết nối. Server cung cấp 14 tool. Một số host hiển thị thêm tên server trước tên tool.
+2. Gõ `/mcp` và kiểm tra server `siem` đã kết nối. Server MCP hiện cung cấp 16 tool. Một số host hiển thị thêm tên server trước tên tool.
 3. Yêu cầu agent gọi `list_siems` với `{}`. Danh sách có thể rỗng nếu bạn chưa đăng ký SIEM. Tiếp theo gọi `status` với ID SIEM đã đăng ký để xác minh kết nối và phiên.
 
 Sau khi cập nhật mã nguồn hoặc cài lại package, **nạp lại MCP server và mở chat mới** trước khi dùng tool mới. Server chạy lâu có thể vẫn công bố schema cũ dù file Python và CLI đã đổi. Kiểm tra `login` trong danh sách tool: schema hiện hành có `method` với ba giá trị `choose`, `browser`, `api-key`. Nếu chưa có, dùng Settings → MCP servers → Restart trong Codex Desktop; với Claude Code, ngắt/kết nối lại server qua `/mcp`. Trong lúc chưa nạp lại được, CLI `siem login --siem demo` dùng cùng registry và kho phiên để đăng nhập; sau đó MCP cũ vẫn có thể dùng `status` và các tool đọc.
@@ -96,7 +98,7 @@ Cài lại project bằng lệnh cài đặt ở trên, cập nhật thư mục 
 
 ## Tool
 
-Xem [danh sách 14 tool và ví dụ tham số](../skills/siem-elk-skills/references/tool-workflows.md). Tài liệu này đi cùng thư mục skill, nên agent có thể đọc sau khi cài riêng skill. Đường [Elasticsearch trực tiếp](elasticsearch.md) được kiểm tra trong `login` và `check_query`.
+Xem [ví dụ tham số và quy trình điều tra](../skills/siem-elk-skills/references/tool-workflows.md). Tài liệu này đi cùng thư mục skill. MCP hiện chỉ dùng Kibana REST; các lệnh Elasticsearch trực tiếp trong tài liệu CLI cũ không phải tool MCP.
 
 ### Đăng nhập bằng browser hoặc API key
 
@@ -112,7 +114,7 @@ Nếu người dùng chấp thuận bỏ xác minh chứng chỉ cho một SIEM 
 
 Xem [luồng đăng nhập khi gặp lỗi chứng chỉ](../skills/siem-elk-skills/references/tool-workflows.md#lỗi-chứng-chỉ-khi-đăng-nhập) để kiểm tra kết nối và xác nhận phiên bằng MCP.
 
-Khi người dùng không nói rõ loại, "alert" mặc định là alert thường, loại building block. `check_alerts` hiện đọc cả hai loại và không lọc building block phía server. Để lấy danh sách hoặc tổng alert thường chính xác, dùng `query` trên alias alert riêng của space với điều kiện loại trừ `kibana.alert.building_block_type` khi đường truy vấn và quyền đọc đã được xác minh. Không dùng `data.total` của `check_alerts` làm tổng alert thường. Khi số alert khác Kibana, xem [cách đối chiếu bộ lọc và building block](../skills/siem-elk-skills/references/tool-workflows.md#đối-chiếu-số-alert-với-kibana).
+Khi người dùng không nói rõ loại, `check_alerts` mặc định trả alert thường và loại building block phía server. Truyền `rule_name` hoặc `host_name` khi điều tra noise, và đặt `include_building_block: true` khi muốn tính cả alert phụ. Đọc `data.total.relation` và `isPartial` trước khi báo tổng. Khi số alert khác Kibana, xem [cách đối chiếu bộ lọc](../skills/siem-elk-skills/references/tool-workflows.md#đối-chiếu-số-alert-với-kibana).
 
 ## Phạm vi space và namespace
 
@@ -127,18 +129,22 @@ Khi người dùng không nói rõ loại, "alert" mặc định là alert thư�
 
 ## Đường truy vấn và đầu ra
 
-Tool kết nối tới SIEM đã đăng ký. `backend: "auto"` là mặc định của MCP. Với DSL/Lucene/ES|QL, index cụ thể và credential đã gắn, tool ưu tiên Elasticsearch trực tiếp. Nếu đường này không dùng được, tool thử Kibana REST rồi cân nhắc Discover trong trình duyệt riêng khi thao tác đủ điều kiện. Chọn `backend: "api"` để giới hạn ở Kibana REST, `backend: "discover"` để dùng Discover, hoặc `backend: "elasticsearch"` để chọn đường trực tiếp.
+Tool kết nối tới SIEM đã đăng ký. `query` mặc định dùng `backend: "api"` để chỉ gọi Kibana REST và không mở browser. `backend: "auto"` là lựa chọn tường minh: với DSL/Lucene/ES|QL, index cụ thể và credential đã gắn, tool ưu tiên Elasticsearch trực tiếp; nếu không dùng được, tool thử Kibana REST rồi có thể mở Discover trong browser riêng. Chọn `backend: "discover"` để dùng Discover, hoặc `backend: "elasticsearch"` để chọn đường trực tiếp. Agent nên gọi `check_query` và chọn adapter có quyền đọc trước khi trace log.
 
 | Thao tác | API Kibana |
 | --- | --- |
 | Sức khỏe | `GET /api/status`. Mã HTTP 200 có thể trả cho yêu cầu ẩn danh. Dùng `status` với probe có xác thực để kiểm tra phiên. |
 | Space và data view | `GET /api/spaces/space`, `GET /api/data_views`, `GET /api/data_views/data_view/<id>`. |
 | Detection rule | `GET /api/detection_engine/rules/_find` để liệt kê và `GET /api/detection_engine/rules?id=...` hoặc `?rule_id=...` để đọc chi tiết. |
+| Lọc rule | `_find` lọc tên và enabled phía server. Severity không nằm trong danh sách filter được công bố; tool đọc tối đa 1.000 rule rồi lọc cục bộ. Khi vượt giới hạn, `totalRelation: "gte"` và `coverageRestricted: true`. |
 | Security Alert | `POST /api/detection_engine/signals/search` trước. Nếu route hoặc offset không khả dụng, `auto` dùng `POST /api/console/proxy` để gọi `_search` trên alias alert của space. Chỉ định index tùy chỉnh hoặc schema legacy dùng Console. |
+| Thống kê Security Alert | `alert_statistics` gửi `size: 0` và aggregations tới `POST /api/detection_engine/signals/search`; `api: "auto"` chỉ thử Console khi Detection Engine không có route/capability. API có thể từ chối aggregations theo phiên bản hoặc quyền. |
 | Log và ES\|QL | `POST /api/console/proxy` cho `_search` hoặc `_query`. ES\|QL có thể dùng thêm `POST /api/agent_builder/tools/_execute` với tool cố định `platform.core.execute_esql`. |
 | Data stream | `POST /api/console/proxy` cho `GET /_data_stream`. Khi cần, thử `GET /api/fleet/data_streams` để đọc stream Fleet quản lý. |
 
 `login` thử Elasticsearch trên cùng host, cổng 9200. Nếu login bằng API key và key được Elasticsearch chấp nhận, tool tự gắn credential với origin đó; login browser chỉ kiểm tra kết nối. `status` cho biết đã gắn credential hay chưa, và `check_query` xác minh quyền đọc index. `query` với `backend: "elasticsearch"` gọi `POST /<index>/_search` hoặc `POST /_query?format=json`. Xem [quy trình đầy đủ](elasticsearch.md). Kibana space không áp dụng cho truy vấn Elasticsearch trực tiếp.
+
+Khi yêu cầu **chỉ dùng Kibana REST API**, đặt `backend: "api"` cho `query` và `check_alerts`, đồng thời chọn `api: "detection-engine"` cho alert nếu endpoint đó đã được xác minh. `alert_statistics` cũng nhận `api: "detection-engine"`. Các lựa chọn này không gọi URL Elasticsearch trực tiếp và không dùng Discover. `health` trả `kibanaVersion` khi `/api/status` cung cấp giá trị hợp lệ; kiểm tra phiên bằng `status` vì health có thể công khai.
 
 Với một số deployment, Console Proxy trả HTTP 400 kèm đúng thông báo `uri [/api/console/proxy] with method [post] exists but is not available with the current configuration`. Khi gặp thông báo này, transport gửi lại **một lần** cùng URL, method, body và credential, thêm `x-elastic-internal-origin: kibana` và `kbn-xsrf: true`. Header này chỉ dùng cho ba thao tác Console đã giới hạn ở tìm kiếm hoặc đọc danh sách data stream; không dùng cho route khác hay cho HTTP 400 khác. Kết quả thành công ghi `consoleInternalOriginUsed: true`. Đây là hành vi API nội bộ của Kibana, có thể khác giữa phiên bản/deployment; `check_query` xác minh thực tế từng SIEM. Header không tự cấp quyền đọc index Elasticsearch và không thay thế kiểm tra shard/partial.
 

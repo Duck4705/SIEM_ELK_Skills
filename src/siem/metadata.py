@@ -2,7 +2,6 @@ import re
 
 from .http import check_probe, view_summary
 from .model import Error
-from .model import Error
 
 
 def invalid_response():
@@ -38,7 +37,12 @@ def health(client):
     level = overall.get("level") if isinstance(overall, dict) else None
     if level not in ("available", "degraded", "unavailable", "critical"):
         raise invalid_response()
-    return {"siem": client.target.id, "reachable": True, "kibanaStatus": level, "httpStatus": 200}
+    version = payload.get("version") if isinstance(payload, dict) else None
+    number = version.get("number") if isinstance(version, dict) else None
+    if not isinstance(number, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]{1,24})?", number):
+        number = None
+    return {"siem": client.target.id, "reachable": True, "kibanaStatus": level,
+            "kibanaVersion": number, "httpStatus": 200}
 
 
 def metadata(client, space, args, probe=None):

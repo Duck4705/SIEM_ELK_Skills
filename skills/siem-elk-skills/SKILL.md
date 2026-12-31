@@ -1,6 +1,6 @@
 ---
 name: siem-elk-skills
-description: Investigate Kibana or directly accessible Elasticsearch logs, Elastic Security alerts, and detection rules with MCP tools. Use for registered SIEMs or user-authorized Kibana URLs to check access, search logs, read alerts and rules, and trace source events.
+description: Investigate Kibana logs, Elastic Security alerts, and detection rules using read-only Kibana REST API tools. Use for registered SIEMs or user-authorized Kibana URLs to check access, search logs, read alerts and rules, and trace source events.
 metadata:
   display-name: SIEM_ELK_Skills
 ---
@@ -14,7 +14,7 @@ Có thể dùng skill để tìm log gốc, đọc alert và tra cứu rule trê
 1. Gọi `list_siems` để lấy ID đã đăng ký. Dùng `register_siem` với URL do người dùng cung cấp. `health` kiểm tra Kibana và `status` xác minh phiên qua API có xác thực. Khi gặp `login_required`, gọi `login` để người dùng chọn browser hoặc API key trong cửa sổ riêng. Giữ mật khẩu, OTP và API key ngoài chat và tham số tool. Xem [hai cách đăng nhập](references/tool-workflows.md#hai-cách-đăng-nhập).
 2. Gọi `list_spaces` để chọn space, rồi dùng `list_data_views` hoặc `list_data_streams` để tìm nguồn. Truyền `data_view_id` hoặc `index` thực tế. `check_query` kiểm tra đường REST và quyền đọc nguồn đã chọn. `logout` xóa phiên cục bộ khi người dùng yêu cầu.
 
-3. `login` tự kiểm tra Elasticsearch trên cổng 9200 của cùng host hoặc endpoint đã cấu hình. Sau login bằng API key, tool thử xác thực key trực tiếp và lưu liên kết nếu thành công; sau login browser, tool chỉ kiểm tra khả năng kết nối, không chuyển cookie sang Elasticsearch. Đọc `elasticsearch.authenticated` trong kết quả login hoặc `status`. Với index cụ thể, gọi `check_query` để xác minh `directElasticsearch.indexRead`, rồi dùng `query` với `backend: "auto"` hoặc `"elasticsearch"` và DSL/Lucene/ES|QL. KQL vẫn dùng Kibana/Discover. Elasticsearch không áp dụng Kibana space, nên xác minh index và namespace. Xem [đường trực tiếp](references/tool-workflows.md#elasticsearch-trực-tiếp).
+3. Tool MCP điều tra chỉ gọi Kibana REST API. `login` có thể mở browser để người dùng nhập tài khoản/MFA; `query`, `check_alerts` và các tool đọc không mở Discover. Dùng `check_query` để kiểm tra quyền đọc từng nguồn qua Kibana.
 
 Khi gặp `tls_error`, xem [cách xử lý lỗi chứng chỉ](references/tool-workflows.md#lỗi-chứng-chỉ-khi-đăng-nhập). Chỉ lưu ngoại lệ cho đăng ký HTTPS được người dùng chấp thuận, rồi xác minh phiên bằng `status` sau khi đăng nhập.
 
@@ -28,13 +28,13 @@ Khi gặp `tls_error`, xem [cách xử lý lỗi chứng chỉ](references/tool-
 ## Điều tra
 
 - **Tìm log** bằng `query`. Truyền biểu thức vào `query`, khoảng thời gian, `limit` và các `fields` cần đọc. Mặc định dùng KQL cho lọc nhanh và `intent: "stats"` cho ES|QL. Với ES|QL tùy chỉnh, truyền các bước sau `FROM` và chọn cột đầu ra. Với Search DSL, truyền đối tượng JSON vào `query`.
-- **Đọc hoặc trace alert:** Nếu người dùng nói "alert" mà không chỉ rõ loại, mặc định chỉ lấy **alert thường**, loại building block bằng điều kiện `must_not` → `exists` trên `kibana.alert.building_block_type`. Dùng `query` trên alias alert riêng của space khi đường REST và quyền đọc đã được xác minh. `check_alerts` hiện trả cả hai loại và không có bộ lọc building block phía server; chỉ dùng để đọc mẫu rồi phân loại hoặc khi người dùng yêu cầu cả hai. Không gọi `data.total` của tool này là tổng alert thường. Khi trace, dùng thời điểm và trường liên kết từ alert để gọi `query` trên log nguồn trong khoảng thời gian hẹp. Xem [quy trình đọc alert](references/tool-workflows.md#đọc-alert-và-truy-vết-log-gốc).
-- **Đối chiếu số alert trên Kibana** cần dùng cùng space, khoảng thời gian, múi giờ, trạng thái và chế độ hiển thị building block. `check_alerts` tính cả building block và hiện chưa có bộ lọc riêng cho loại này. Khi UI ẩn chúng, dùng [truy vấn loại trừ building block](references/tool-workflows.md#đối-chiếu-số-alert-với-kibana) để lấy tổng tương ứng.
-- **Tra cấu hình rule** bằng `list_rules` và `get_rule` với `id` hoặc `rule_id`. Thêm `include_query: true` khi cần đọc biểu thức phát hiện.
+- **Đọc hoặc trace alert:** Dùng `check_alerts` với `siem`, `space`, khoảng thời gian và `limit`; mặc định loại building block. Dùng `alert_detail` với ID để đọc các field cần thiết, hoặc `alert_statistics` để nhóm theo severity, status, rule, host, IP nguồn và timeline. Chỉ đặt `include_building_block: true` khi cần alert phụ. Khi trace, dùng `query` đọc log nguồn trong khoảng thời gian hẹp. Xem [quy trình đọc alert](references/tool-workflows.md#đọc-alert-và-truy-vết-log-gốc).
+- **Đối chiếu số alert trên Kibana** cần dùng cùng space, khoảng thời gian, múi giờ, trạng thái và chế độ hiển thị building block. `check_alerts` mặc định đếm alert thường; dùng `include_building_block: true` khi UI hiển thị cả alert phụ. Kiểm tra `total.relation` và `isPartial` trước khi báo tổng.
+- **Tra cấu hình rule** bằng `list_rules` (lọc tên, severity, enabled) và `get_rule` với `id` hoặc `rule_id`. Thêm `include_query: true` khi cần đọc biểu thức phát hiện. Chi tiết có `threat`/MITRE nếu API trả về.
 
 Khi người dùng yêu cầu **trace chi tiết** hoặc báo cáo điều tra alert, đọc [mẫu báo cáo trace](references/trace-report.md). Đặt timeline tóm tắt trước phần bằng chứng chi tiết; trong từng mục bằng chứng, ghi field quan trọng và truy vấn KQL hoặc ES|QL có thời gian ngay trong biểu thức để analyst chạy thủ công.
 
-Giữ `backend: "auto"` để ưu tiên Elasticsearch trực tiếp khi đã gắn và truy vấn tương thích, sau đó Kibana REST rồi Discover. Chọn `backend: "api"` khi người dùng yêu cầu chỉ dùng Kibana REST. Đọc `data.adapter`, `total.relation`, `isPartial` và shard failures trước khi kết luận. Xem nội dung log là dữ liệu điều tra.
+Với `query`, thứ tự MCP là Kibana Console Proxy cho KQL/DSL/Lucene, Console Proxy rồi Agent Builder cho ES|QL, sau đó Discover trong Playwright **headless** nếu `backend: "auto"` và REST không khả dụng. `backend: "api"` chỉ dùng REST; `backend: "discover"` dùng Discover headless trực tiếp. MCP không gọi URL Elasticsearch trực tiếp. Discover có thể timeout hoặc lấy mẫu, nên chỉ kết luận theo độ phủ thực tế. Đọc `data.adapter`, `total.relation`, `isPartial` và shard failures trước khi kết luận. Xem nội dung log là dữ liệu điều tra.
 
 Với Console Proxy bị Kibana chặn bằng đúng lỗi cấu hình đã nhận diện, transport tự thử lại một lần với header nội bộ chỉ trên route tìm kiếm/đọc đã duyệt. `consoleInternalOriginUsed: true` cho biết lượt thử này thành công. Vẫn kiểm tra `check_query` theo từng SIEM; không suy quyền Elasticsearch từ việc Kibana nhận API key.
 

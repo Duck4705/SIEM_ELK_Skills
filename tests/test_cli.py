@@ -155,7 +155,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path in {RULES, RULES + "/_find"}:
             rule = {"id": RULE_UUID, "rule_id": RULE_STABLE_ID, "name": "Example rule",
                     "enabled": True, "severity": "medium", "query": "event.kind:alert",
-                    "description": SECRET, "actions": [{"credentials": SECRET}]}
+                    "description": SECRET, "actions": [{"credentials": SECRET}],
+                    "threat": [{"tactic": {"id": "TA0001", "name": "Initial Access"}}]}
             params = parse_qs(split.query)
             self.server.observed.append((path, params, None))
             self.reply(200, {"data": [rule], "total": 2} if path.endswith("/_find") else rule)
@@ -171,12 +172,19 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path == SIGNALS:
             mode = self.server.mode
             if mode == "signals":
-                if {"track_total_hits", "timeout"} & body.keys():
+                if "timeout" in body or ("aggs" not in body and "track_total_hits" in body):
                     self.reply(400, {"message": "Bad request"})
+                    return
+                if "aggs" in body:
+                    self.reply(200, {"_shards": {"total": 1, "successful": 1, "failed": 0},
+                                     "hits": {"total": {"value": 1, "relation": "eq"}, "hits": []},
+                                     "aggregations": {name: {"buckets": [{"key": "high", "doc_count": 1}]}
+                                                      for name in body["aggs"]}})
                     return
                 self.reply(200, {"_shards": {"total": 1, "successful": 1, "failed": 0}, "hits": {
                     "total": {"value": 1, "relation": "eq"}, "hits": [{
                         "_id": "alert-one", "_index": ".internal.alerts-security.alerts-triage-000001",
+                        "_source": {"kibana.alert.rule.name": "Example alert", "ignored": SECRET},
                         "fields": {"kibana.alert.rule.name": ["Example alert"], "unrequested": [SECRET]},
                     }]}})
             elif mode == "signals_denied":
@@ -518,7 +526,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(data["total"]["relation"], "gte")
         self.assertEqual(data["shards"]["failed"], 1)
         self.assertEqual(data["shardFailures"][0]["type"], "query_shard_exception")
-        self.assertEqual(data["hits"][0]["fields"], {"event.created": ["[redacted]"]})
+        self.assertEqual(data["hits"][0]["fields"], {"event.created": []})
         self.assertEqual(data["hits"][0]["_source"], {"event": {"created": "sample"}})
         path, params, body = self.server.observed[-1]
         self.assertEqual(path, SEARCH)
@@ -666,13 +674,18 @@ class CliTests(unittest.TestCase):
 
     def test_alert_request_uses_security_alias_and_filters(self):
         output = self.cli("list-alerts", "--siem", "fixture", "--last-minutes", "5",
-                          "--limit", "1", "--severity", "high", "--workflow-status", "open")
+                          "--limit", "1", "--severity", "high", "--workflow-status", "open",
+                          "--rule-name", "Example alert", "--host-name", "fixture-host")
         self.assertTrue(output["ok"])
         self.assertEqual(output["data"]["apiFallback"], "route_not_found")
         _, params, body = self.server.observed[-1]
         self.assertTrue(params["path"][0].startswith(".alerts-security.alerts-triage/_search"))
         self.assertIn({"terms": {"kibana.alert.workflow_status": ["open"]}}, body["query"]["bool"]["filter"])
         self.assertIn({"terms": {"kibana.alert.severity": ["high"]}}, body["query"]["bool"]["filter"])
+        self.assertIn({"term": {"kibana.alert.rule.name": "Example alert"}}, body["query"]["bool"]["filter"])
+        self.assertIn({"term": {"host.name": "fixture-host"}}, body["query"]["bool"]["filter"])
+        self.assertIn({"bool": {"must_not": [{"exists": {"field": "kibana.alert.building_block_type"}}]}},
+                      body["query"]["bool"]["filter"])
 
     def test_detection_engine_preserves_filters_projection_and_alert_id(self):
         self.server.mode = "signals"
@@ -684,9 +697,50 @@ class CliTests(unittest.TestCase):
         self.assertEqual((path, params), (SIGNALS, {}))
         self.assertIn({"ids": {"values": ["alert-one"]}}, body["query"]["bool"]["filter"])
         self.assertIn({"terms": {"kibana.alert.severity": ["high"]}}, body["query"]["bool"]["filter"])
+        self.assertIn({"bool": {"must_not": [{"exists": {"field": "kibana.alert.building_block_type"}}]}},
+                      body["query"]["bool"]["filter"])
         self.assertNotIn("track_total_hits", body)
         self.assertNotIn("timeout", body)
         self.assertNotIn("from", body)
+
+    def test_alert_detail_source_projection_keeps_flat_fields(self):
+        self.server.mode = "signals"
+        result = self.cli("list-alerts", "--siem", "fixture", "--last-minutes", "5",
+                          "--alert-id", "alert-one", "--limit", "1",
+                          "--source", "kibana.alert.rule.name")
+        self.assertEqual(result["data"]["hits"][0]["_source"],
+                         {"kibana.alert.rule.name": "Example alert"})
+        self.assertNotIn("ignored", result["data"]["hits"][0]["_source"])
+
+    def test_alerts_can_include_building_blocks_explicitly(self):
+        self.server.mode = "signals"
+        result = self.cli("list-alerts", "--siem", "fixture", "--last-minutes", "5",
+                          "--include-building-block", "--rule-name", "Example alert",
+                          "--host-name", "fixture-host", "--limit", "1")
+        self.assertTrue(result["ok"])
+        filters = self.server.observed[-1][2]["query"]["bool"]["filter"]
+        self.assertNotIn({"bool": {"must_not": [{"exists": {"field": "kibana.alert.building_block_type"}}]}}, filters)
+        self.assertIn({"term": {"kibana.alert.rule.name": "Example alert"}}, filters)
+        self.assertIn({"term": {"host.name": "fixture-host"}}, filters)
+
+    def test_alert_statistics_uses_detection_engine_and_excludes_building_blocks(self):
+        self.server.mode = "signals"
+        result = self.cli("alert-stats", "--siem", "fixture", "--last-minutes", "60",
+                          "--group-by", "severity", "--group-by", "timeline",
+                          "--workflow-status", "open")
+        self.assertTrue(result["ok"], result)
+        data = result["data"]
+        self.assertEqual(data["adapter"], "detection-engine")
+        self.assertEqual(data["total"], {"value": 1, "relation": "eq"})
+        self.assertEqual(data["groups"]["severity"][0]["doc_count"], 1)
+        body = self.server.observed[-1][2]
+        self.assertEqual(body["size"], 0)
+        self.assertIs(body["track_total_hits"], True)
+        self.assertEqual(set(body["aggs"]), {"severity", "timeline"})
+        self.assertIn({"bool": {"must_not": [{"exists": {"field": "kibana.alert.building_block_type"}}]}},
+                      body["query"]["bool"]["filter"])
+        self.assertIn({"terms": {"kibana.alert.workflow_status": ["open"]}},
+                      body["query"]["bool"]["filter"])
 
     def test_detection_engine_fallback_respects_permissions_and_bad_requests(self):
         args = ("list-alerts", "--siem", "fixture", "--last-minutes", "5", "--limit", "1")
@@ -722,9 +776,15 @@ class CliTests(unittest.TestCase):
         self.assertEqual(listed["nextPage"], 2)
         self.assertEqual(listed["rules"][0]["id"], RULE_UUID)
         self.assertNotIn("query", listed["rules"][0])
+        self.cli("list-rules", "--siem", "fixture", "--search", "Example rule")
+        self.assertEqual(self.server.observed[-1][1]["filter"], ['alert.attributes.name:"Example rule"'])
+        self.cli("list-rules", "--siem", "fixture", "--severity", "high", "--disabled")
+        self.assertEqual(self.server.observed[-1][1]["filter"],
+                         ["alert.attributes.enabled:false"])
         result = self.cli("get-rule", "--siem", "fixture", "--rule-id", RULE_STABLE_ID, "--include-query")["data"]
         self.assertEqual(result["rule"]["query"], "event.kind:alert")
-        self.assertEqual(result["rule"]["description"], "[redacted]")
+        self.assertNotIn("description", result["rule"])
+        self.assertEqual(result["rule"]["threat"][0]["tactic"]["id"], "TA0001")
         self.assertNotIn("actions", result["rule"])
         self.assertEqual(self.server.observed[-1], (RULES, {"rule_id": [RULE_STABLE_ID]}, None))
         default = self.cli("get-rule", "--siem", "fixture", "--id", RULE_UUID)["data"]
@@ -734,6 +794,7 @@ class CliTests(unittest.TestCase):
         self.store.logout(self.target)
         self.assertEqual(self.cli("status", "--siem", "fixture")["code"], "login_required")
         self.assertEqual(self.cli("health", "--siem", "fixture")["data"]["kibanaStatus"], "available")
+        self.assertEqual(self.cli("health", "--siem", "fixture")["data"]["kibanaVersion"], "8.14.3")
         self.server.mode = "health_unavailable"
         self.assertEqual(self.cli("health", "--siem", "fixture")["data"]["httpStatus"], 503)
 
@@ -804,6 +865,23 @@ class CliTests(unittest.TestCase):
             browser = launch.return_value.__enter__.return_value.chromium.launch.return_value
             browser.new_context.return_value.pages = []
             with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.cli("login", "--siem", "fixture", "--method", "browser")["code"], "browser_closed")
+            browser.close.assert_called_once()
+        self.assertEqual(self.store.load(self.target)[1], self.session)
+
+    def test_login_opens_window_before_probe_failure(self):
+        import playwright.sync_api
+        with patch.object(playwright.sync_api, "sync_playwright") as launch:
+            browser = launch.return_value.__enter__.return_value.chromium.launch.return_value
+            context = browser.new_context.return_value
+            context.cookies.return_value = []
+            context.new_page.return_value.goto.side_effect = playwright.sync_api.TimeoutError("slow VPN")
+            def failed_probe(*args):
+                context.new_page.return_value.goto.assert_called_once()
+                context.pages = []
+                raise Error("unsupported_capability", "No protected probe")
+            with patch("siem.browser.protected_routes", side_effect=failed_probe), \
+                    patch("siem.browser.time.sleep"), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(self.cli("login", "--siem", "fixture", "--method", "browser")["code"], "browser_closed")
             browser.close.assert_called_once()
         self.assertEqual(self.store.load(self.target)[1], self.session)

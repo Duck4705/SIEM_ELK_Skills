@@ -13,8 +13,8 @@ except ImportError:
     FastMCP = None
 
 Result = dict[str, Any]
-Backend = Literal["auto", "api", "discover"]
-QueryBackend = Literal["auto", "api", "discover", "elasticsearch"]
+Backend = Literal["auto", "api"]
+QueryBackend = Literal["auto", "api", "discover"]
 Browser = Literal["msedge", "chrome", "chromium"]
 Language = Literal["kql", "esql", "dsl", "lucene"]
 Severity = Literal["low", "medium", "high", "critical"]
@@ -36,7 +36,12 @@ def arguments(command, options, inline_dsl=None):
 
 
 async def call(command, options, inline_dsl=None):
-    return await asyncio.to_thread(operate, lambda: arguments(command, options, inline_dsl))
+    def build():
+        parsed = arguments(command, options, inline_dsl)
+        parsed.kibana_only = True
+        return parsed
+
+    return await asyncio.to_thread(operate, build)
 
 
 def window(options, minutes):
@@ -53,7 +58,7 @@ async def query(siem: str, query: str | dict[str, Any] | None = None, *,
                 offset: int = 0, timeout: int = 10, time_field: str | None = None,
                 backend: QueryBackend = "auto", api: Literal["auto", "console", "agent-builder"] = "auto",
                 coverage_note: Literal["subset"] | None = None, browser: Browser = "msedge") -> Result:
-    """Search logs with KQL, Lucene, ES|QL or Search DSL. Use backend=elasticsearch for a registered direct endpoint and a verified credential; direct Elasticsearch does not accept KQL."""
+    """Search logs with Kibana REST first; auto falls back to headless Discover for supported languages when REST is unavailable. Set backend=api to prevent Discover. No direct Elasticsearch connection."""
     options = window(locals().copy(), 5)
     expression = options.pop("query")
     if isinstance(expression, str):
@@ -62,6 +67,8 @@ async def query(siem: str, query: str | dict[str, Any] | None = None, *,
 
 
 async def check_alerts(siem: str, *, space: str | None = None, alert_id: str | None = None,
+                       rule_name: str | None = None, host_name: str | None = None,
+                       include_building_block: bool = False,
                        severity: list[Severity] | None = None, workflow_status: list[Workflow] | None = None,
                        last_minutes: int | None = None, start: str | None = None, end: str | None = None,
                        limit: int = 5, fields: list[str] | None = None, offset: int = 0, timeout: int = 10,
@@ -69,8 +76,42 @@ async def check_alerts(siem: str, *, space: str | None = None, alert_id: str | N
                        backend: Backend = "auto",
                        api: Literal["auto", "detection-engine", "console"] = "auto",
                        browser: Browser = "msedge") -> Result:
-    """Read Security Alerts by newest timestamp or exact ID, including building blocks. For regular alerts only, query the space alert alias with DSL must_not exists on kibana.alert.building_block_type. Auto prefers Detection Engine, then Console for unsupported API routes, then Discover when eligible."""
-    return await call("list-alerts", window(locals().copy(), 1440))
+    """Read Security Alerts by newest timestamp or exact ID. Defaults to regular alerts; set include_building_block=true to include correlation building blocks. Filter by exact rule_name and host_name when investigating noise."""
+    options = window(locals().copy(), 1440)
+    options["backend"] = "api"
+    return await call("list-alerts", options)
+
+
+async def alert_statistics(siem: str, *, space: str | None = None,
+                           group_by: list[Literal["severity", "status", "rule", "host", "source_ip", "timeline"]] | None = None,
+                           include_building_block: bool = False,
+                           severity: list[Severity] | None = None,
+                           workflow_status: list[Workflow] | None = None,
+                           rule_name: str | None = None, host_name: str | None = None,
+                           last_minutes: int | None = None, start: str | None = None,
+                           end: str | None = None, timeout: int = 10,
+                           api: Literal["auto", "detection-engine", "console"] = "auto") -> Result:
+    """Count regular Security Alerts and group by severity, status, rule, host, source IP or timeline. Check total.relation and isPartial before comparing with the Kibana UI."""
+    return await call("alert-stats", window(locals().copy(), 1440))
+
+
+async def alert_detail(siem: str, alert_id: str, *, space: str | None = None,
+                       source: list[str] | None = None,
+                       include_building_block: bool = False,
+                       last_minutes: int | None = None, start: str | None = None,
+                       end: str | None = None,
+                       api: Literal["auto", "detection-engine", "console"] = "auto") -> Result:
+    """Read one Security Alert by document ID with selected source fields. Output is bounded; request additional fields explicitly when investigating."""
+    selected = source or ["@timestamp", "kibana.alert.rule.name", "kibana.alert.severity",
+                          "kibana.alert.workflow_status", "kibana.alert.reason", "kibana.alert.original_time",
+                          "kibana.alert.threshold_result", "kibana.alert.rule.uuid", "host.name",
+                          "source.ip", "destination.ip", "user.name", "process.name", "process.command_line",
+                          "event.dataset", "data_stream.namespace"]
+    options = {"siem": siem, "space": space, "alert_id": alert_id,
+               "source": selected, "include_building_block": include_building_block,
+               "last_minutes": last_minutes, "start": start, "end": end,
+               "api": api, "limit": 1}
+    return await call("list-alerts", window(options, 44640))
 
 
 async def check_query(siem: str, *, space: str | None = None, index: str | None = None,
@@ -117,9 +158,15 @@ async def health(siem: str) -> Result:
     return await call("health", locals())
 
 
-async def list_rules(siem: str, *, space: str | None = None, page: int = 1, limit: int = 10) -> Result:
-    """List detection rule summaries through Kibana's Detection Engine."""
-    return await call("list-rules", locals())
+async def list_rules(siem: str, *, space: str | None = None, page: int = 1,
+                     limit: int = 10, search: str | None = None,
+                     severity: Severity | None = None, enabled: bool | None = None) -> Result:
+    """List detection rule summaries. Pass search to find a rule by name without paging every rule."""
+    options = locals().copy()
+    if enabled is False:
+        options["disabled"] = True
+        options.pop("enabled")
+    return await call("list-rules", options)
 
 
 async def get_rule(siem: str, *, space: str | None = None, id: str | None = None,
@@ -166,8 +213,8 @@ async def logout(siem: str) -> Result:
 def server():
     mcp = FastMCP("siem")
     read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
-    for tool in (query, check_alerts, check_query, list_siems, status, health, list_rules, get_rule,
-                 list_spaces, list_data_views, list_data_streams):
+    for tool in (query, check_alerts, alert_detail, alert_statistics, check_query, list_siems, status, health,
+                 list_rules, get_rule, list_spaces, list_data_views, list_data_streams):
         mcp.add_tool(tool, name=f"{tool.__name__}", annotations=read_only)
     for tool in (register_siem, login, logout):
         mcp.add_tool(tool, name=f"{tool.__name__}")

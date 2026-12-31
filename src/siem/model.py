@@ -27,6 +27,13 @@ def segment(value):
     return value
 
 
+def view_segment(value):
+    """Validate a Kibana data view ID, including built-in IDs such as logs-*."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.*-]{1,200}", value) or value in {".", ".."}:
+        raise invalid("Unsupported data view ID.")
+    return value
+
+
 @dataclass(frozen=True)
 class Target:
     id: str

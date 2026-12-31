@@ -16,6 +16,15 @@ from siem.search import search_options
 
 
 class ToolArgumentsTests(unittest.TestCase):
+    def test_builtin_data_view_id_and_short_cookie_do_not_hide_alerts(self):
+        from siem.model import view_segment
+        from siem.search import compact
+
+        self.assertEqual(view_segment("logs-*"), "logs-*")
+        self.assertEqual(compact({"kibana.alert.rule.name": "Open Port Scan", "status": "open"}, ["open"]),
+                         {"kibana.alert.rule.name": "Open Port Scan", "status": "open"})
+        self.assertIsNone(compact("prefix-secret-value", ["secret-value"]))
+
     def test_inline_dsl_uses_shared_query_validation(self):
         body = {"query": {"term": {"event.kind": "alert"}}}
         args = arguments("query", {"siem": "demo", "index": "logs-*", "last_minutes": 5}, body)
@@ -70,19 +79,27 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
                 await session.initialize()
                 tools = {item.name: item for item in (await session.list_tools()).tools}
                 self.assertEqual(set(tools), {
-                    "query", "check_alerts", "check_query", "list_siems",
+                    "query", "check_alerts", "alert_detail", "alert_statistics", "check_query", "list_siems",
                     "status", "health", "list_rules", "get_rule",
                     "list_spaces", "list_data_views", "list_data_streams",
                     "register_siem", "login", "logout",
                 })
                 self.assertIn("query", tools["query"].inputSchema["properties"])
+                self.assertEqual(tools["query"].inputSchema["properties"]["backend"]["default"], "auto")
                 self.assertEqual(tools["login"].inputSchema["properties"]["method"]["enum"],
                                  ["choose", "browser", "api-key"])
-                self.assertIn("elasticsearch", tools["query"].inputSchema["properties"]["backend"]["enum"])
+                self.assertEqual(tools["query"].inputSchema["properties"]["backend"]["enum"], ["auto", "api", "discover"])
                 self.assertTrue(tools["query"].annotations.readOnlyHint)
                 props = tools["check_alerts"].inputSchema["properties"]
                 self.assertEqual(props["api"]["enum"], ["auto", "detection-engine", "console"])
-                self.assertEqual(props["backend"]["enum"], ["auto", "api", "discover"])
+                self.assertEqual(props["backend"]["enum"], ["auto", "api"])
+                self.assertIn("rule_name", props)
+                self.assertIn("host_name", props)
+                self.assertIn("include_building_block", props)
+                self.assertIn("search", tools["list_rules"].inputSchema["properties"])
+                self.assertIn("enabled", tools["list_rules"].inputSchema["properties"])
+                self.assertIn("group_by", tools["alert_statistics"].inputSchema["properties"])
+                self.assertTrue(tools["alert_detail"].annotations.readOnlyHint)
                 result = await session.call_tool("register_siem", {"url": "https://siem.example.org/s/soc/", "siem": "demo"})
                 self.assertTrue(result.structuredContent["ok"])
                 self.assertEqual(result.structuredContent["data"]["space"], "soc")
@@ -98,6 +115,10 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.structuredContent["code"], "login_required")
                 result = await session.call_tool("check_alerts", {"siem": "demo", "alert_id": "bad/id"})
                 self.assertEqual(result.structuredContent["code"], "invalid_input")
+                result = await session.call_tool("alert_detail", {"siem": "demo", "alert_id": "bad/id"})
+                self.assertEqual(result.structuredContent["code"], "invalid_input")
+                result = await session.call_tool("alert_statistics", {"siem": "demo"})
+                self.assertEqual(result.structuredContent["code"], "login_required")
                 for name, params in (("list_rules", {}), ("get_rule", {"rule_id": "example"})):
                     result = await session.call_tool(name, {"siem": "demo", **params})
                     self.assertEqual(result.structuredContent["code"], "login_required")

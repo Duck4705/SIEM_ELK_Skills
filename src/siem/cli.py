@@ -93,13 +93,18 @@ def parser():
     target_options(listing, url=False)
     listing.add_argument("--page", type=bounded(1, 10000), default=1)
     listing.add_argument("--limit", type=bounded(1, 100), default=10)
+    listing.add_argument("--search", help="Search detection rule names without paging the full inventory.")
+    listing.add_argument("--severity", choices=("low", "medium", "high", "critical"))
+    enabled = listing.add_mutually_exclusive_group()
+    enabled.add_argument("--enabled", dest="enabled", action="store_true", default=None)
+    enabled.add_argument("--disabled", dest="enabled", action="store_false")
     detail = add("get-rule", "Read one detection rule by its exact identifier.")
     target_options(detail, url=False)
     rule_id = detail.add_mutually_exclusive_group(required=True)
     rule_id.add_argument("--id", help="Kibana-generated rule UUID.")
     rule_id.add_argument("--rule-id", help="Stable rule ID.")
     detail.add_argument("--include-query", action="store_true")
-    for name in ("query", "list-alerts"):
+    for name in ("query", "list-alerts", "alert-stats"):
         cmd = add(name, "Run a bounded search.")
         target_options(cmd)
         cmd.add_argument("--interactive", action="store_true", help="Open one login window if the API requires sign-in.")
@@ -135,7 +140,14 @@ def parser():
             cmd.add_argument("--workflow-status", action="append", choices=("open", "acknowledged", "closed"))
             cmd.add_argument("--alert-index")
             cmd.add_argument("--alert-id", help="Match the exact Elasticsearch document ID of a Security Alert.")
+            cmd.add_argument("--rule-name", help="Match an exact detection rule name.")
+            cmd.add_argument("--host-name", help="Match an exact host.name.")
+            cmd.add_argument("--include-building-block", action="store_true",
+                             help="Include correlation building block alerts.")
             cmd.add_argument("--alert-schema", choices=("modern", "legacy"), default="modern")
+            if name == "alert-stats":
+                cmd.add_argument("--group-by", action="append",
+                                 choices=("severity", "status", "rule", "host", "source_ip", "timeline"))
     return root
 
 
@@ -165,14 +177,16 @@ def browser_login(args, store, target, space):
 
 def sign_in(args, store, target, space):
     from .elastic import detect_after_login
+    def finish(result):
+        return result if getattr(args, "kibana_only", False) else detect_after_login(store, target, result)
     method = getattr(args, "method", "browser")
     if method in {"choose", "api-key"}:
         from .login_ui import select
         method, api_key = select(target, method, args.login_timeout, args.browser)
         if method == "api-key":
             from .api_key import login as api_key_login
-            return detect_after_login(store, target, api_key_login(store, target, space, api_key))
-    return detect_after_login(store, target, browser_login(args, store, target, space))
+            return finish(api_key_login(store, target, space, api_key))
+    return finish(browser_login(args, store, target, space))
 
 
 def execute(args, store):
@@ -228,9 +242,13 @@ def execute(args, store):
         if args.space:
             raise invalid("Logout applies to the whole auth context. Omit --space.")
         return {"siem": target.id, "localSessionRemoved": store.logout(target), "serverRevoked": False}
-    if command in {"query", "list-alerts"}:
+    if command in {"query", "list-alerts", "alert-stats"}:
         from .search import run_query, search_options, time_bounds
         options = search_options(args)
+        if command == "alert-stats":
+            from .alert_stats import statistics
+            with session(store, target) as (client, _):
+                return statistics(client, space, args, options)
         if command == "query" and args.backend == "elasticsearch":
             from .elastic import ElasticClient, auth_for, default_endpoint, query as elastic_query
             endpoint = store.elastic_endpoint(target.id) or default_endpoint(target)
@@ -287,6 +305,8 @@ def execute(args, store):
             if command == "list-data-streams":
                 return list_data_streams(client, space, args)
             result = check_query(client, space, args)
+            if getattr(args, "kibana_only", False):
+                return result
             from .elastic import auth_for, default_endpoint, probe
             endpoint = store.elastic_endpoint(target.id) or default_endpoint(target)
             auth = auth_for(record, endpoint)
@@ -311,6 +331,9 @@ def execute(args, store):
                 with Client(target) as anonymous:
                     routes = protected_routes(anonymous, space)
             route = verify(client, space, routes)
+            if getattr(args, "kibana_only", False):
+                return {**metadata(client, space, args, route),
+                        "authMethod": record.get("auth_method", "browser")}
             from .elastic import auth_for, default_endpoint, probe
             endpoint = store.elastic_endpoint(target.id) or default_endpoint(target)
             auth = auth_for(record, endpoint)

@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlsplit
 import requests
 from requests.cookies import RequestsCookieJar, extract_cookies_to_jar, get_cookie_header
 
-from .model import Error, segment
+from .model import Error, segment, view_segment
 
 
 ROUTES = {
@@ -108,7 +108,7 @@ class Client:
     def _call(self, route, space, *, view_id, index, body, query_params, timeout, internal_origin):
         endpoint, scoped = ROUTES[route]
         if route == "view":
-            endpoint += segment(view_id)
+            endpoint += view_segment(view_id)
         path = (self.target.scope(space) if scoped else "") + endpoint
         method, params = "GET", None
         if route == "search":

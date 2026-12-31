@@ -16,17 +16,41 @@ Gọi các tool của MCP server `siem` trực tiếp với đối tượng JSON
 | Tìm data view và index pattern | `list_data_views` với `siem`, `space` và tùy chọn `limit`, `offset`. |
 | Tìm data stream | `list_data_streams` với cùng phạm vi. Nếu trả `403`, dùng data view đã xác minh để tìm nguồn. |
 | Kiểm tra đường REST và quyền đọc | `check_query` với `siem`, `space` và `index` hoặc `data_view_id`. Kết quả chưa xác nhận Discover. |
-| Kiểm tra Elasticsearch trực tiếp | `login` tự thử endpoint; `status` cho biết credential đã gắn; `check_query` với `index` xác minh quyền đọc. |
+| Kiểm tra Elasticsearch trực tiếp | `check_elasticsearch` kiểm tra endpoint; `register_elasticsearch` gắn URL riêng, `login_elasticsearch` xác minh key/token qua form; `logout_elasticsearch` xóa riêng credential trực tiếp. `check_query` với `index` xác minh quyền đọc. |
 | Tìm hoặc thống kê log | `query` với `siem`, `space`, nguồn và biểu thức `query`. |
-| Đọc alert | Mặc định lấy alert thường bằng `query` trên alias alert của space với bộ lọc loại building block. `check_alerts` đọc cả hai loại, hữu ích khi tra `alert_id` hoặc đọc mẫu. |
-| Liệt kê rule | `list_rules` với `siem`, `space`, `page` và `limit`. |
-| Đọc một rule | `get_rule` với `siem`, `space` và đúng một trong `id` hoặc `rule_id`. Thêm `include_query: true` nếu cần biểu thức rule. |
+| Đọc alert | `check_alerts` mặc định lấy alert thường. Dùng `rule_name`, `host_name`, `alert_id`, `severity`, `workflow_status` để lọc phía server. `include_building_block: true` lấy thêm alert phụ. |
+| Chi tiết alert | `alert_detail` với `alert_id`; chọn thêm `source` nếu cần field khác. Đầu ra bị giới hạn kích thước; lấy thêm field theo đợt khi cần. |
+| Thống kê alert | `alert_statistics` với `group_by` gồm `severity`, `status`, `rule`, `host`, `source_ip`, `timeline`; mặc định loại building block. So `total.relation`, `isPartial` và cùng bộ lọc với UI. |
+| Tìm hoặc liệt kê rule | `list_rules` với `siem`, `space`, `search`, `severity`, `enabled`; dùng `page` và `limit` khi cần phân trang. Severity được lọc cục bộ trên tối đa 1.000 rule vì API không công bố filter này. Đọc `totalRelation` và `coverageRestricted`. |
+| Đọc một rule | `get_rule` với `siem`, `space` và đúng một trong `id` hoặc `rule_id`. Thêm `include_query: true` nếu cần biểu thức rule. `threat` chứa MITRE mapping nếu rule có. |
+
+Ví dụ điều tra một rule bị noise chỉ bằng tham số MCP:
+
+```json
+{"siem":"demo","space":"soc","rule_name":"Unusual Command Execution from Web Server Parent","host_name":"example-host","last_minutes":180,"limit":5,"fields":["@timestamp","host.name","kibana.alert.rule.uuid","process.command_line","process.parent.executable"]}
+```
+
+Gọi `check_alerts` với đối tượng trên. `data.total` là số alert thường khớp rule và host; kiểm tra `total.relation` và `isPartial`. Gọi `get_rule` với UUID trong alert để lấy toàn bộ query (tối đa 16 KB), rồi dùng `query` đọc log gốc theo index của rule. Không cần viết script hay phân trang toàn bộ rule để tìm tên.
+
+Ví dụ lấy 10 alert High hoặc Critical còn Open trong 24 giờ trên Kibana REST (không dùng Elasticsearch trực tiếp):
+
+```json
+{"siem":"demo","space":"soc","last_minutes":1440,"limit":10,"severity":["high","critical"],"workflow_status":["open"],"include_building_block":false,"backend":"api","api":"detection-engine"}
+```
+
+Gọi `check_alerts` với các tham số đó. Mốc trong phản hồi là ISO 8601; khi báo cáo, đổi sang `Asia/Ho_Chi_Minh` (UTC+7), giữ nguyên mốc gốc để đối chiếu. Để so số lượng trên UI với cùng bộ lọc, gọi `alert_statistics`:
+
+```json
+{"siem":"demo","space":"soc","last_minutes":1440,"severity":["high","critical"],"workflow_status":["open"],"include_building_block":false,"group_by":["severity","rule","host","source_ip","timeline"],"api":"detection-engine"}
+```
+
+`alert_statistics` trả tối đa 10 bucket cho mỗi nhóm và tối đa 48 mốc timeline; `total` là tổng trong khoảng thời gian, không phải tổng các bucket đang hiển thị. API Detection Engine có thể không hỗ trợ aggregation trên một số phiên bản. Khi đó tool trả lỗi rõ ràng; không suy diễn thống kê từ 10 alert đầu tiên. `alert_detail` mặc định chọn 16 field quan trọng và chặn dữ liệu nhạy cảm. Để xem thêm field, gọi lại với `source` tối đa 20 tên field. Kết quả không phải bản sao toàn bộ `_source`.
 
 Nếu Console Proxy trả đúng lỗi cấu hình đã nhận diện, transport tự thử lại một lần với `x-elastic-internal-origin: kibana` trên cùng yêu cầu đọc đã duyệt. Kiểm tra `consoleInternalOriginUsed` trong kết quả `query` hoặc `check_query`. Không cần tự viết script hay truyền header từ agent. Lượt retry không chứng minh quyền đọc mọi index; vẫn xem `shards`, `isPartial` và nguồn đã chọn.
 
-## Elasticsearch trực tiếp
+## Elasticsearch trực tiếp (chỉ CLI cũ; không có trong MCP hiện hành)
 
-`login({"siem":"demo","method":"api-key"})` nhận key qua form cục bộ, xác minh Kibana, rồi thử Elasticsearch trên **cùng host, cổng 9200**. Kết quả login chứa `elasticsearch.authenticated`; `status` cũng cho biết credential trực tiếp đã gắn. Với login browser, tool không có key Elasticsearch và không gửi cookie Kibana sang cổng 9200. Gọi `check_query({"siem":"demo","index":"logs-web-prod*"})` và xem `directElasticsearch.indexRead: "verified"` trước khi kết luận index đó đọc được. Nếu Elasticsearch dùng host/cổng riêng hoặc key khác, người vận hành dùng CLI `elastic-register`, `elastic-login`, `elastic-check` theo hướng dẫn trong repository.
+`login({"siem":"demo","method":"api-key"})` nhận key qua form cục bộ, xác minh Kibana, rồi thử Elasticsearch trên **cùng host, cổng 9200**. Kết quả login chứa `elasticsearch.authenticated`; `status` cũng cho biết credential trực tiếp đã gắn. Với login browser, tool không có key Elasticsearch và không gửi cookie Kibana sang cổng 9200. Gọi `check_query({"siem":"demo","index":"logs-web-prod*"})` và xem `directElasticsearch.indexRead: "verified"` trước khi kết luận index đó đọc được. Nếu Elasticsearch dùng host/cổng riêng hoặc key khác, dùng `register_elasticsearch`, `login_elasticsearch` và `check_elasticsearch` qua MCP; credential nhập trong form cục bộ.
 
 `query` với `backend: "elasticsearch"`, `index` và `language: "dsl"`, `"lucene"` hoặc `"esql"` gọi Elasticsearch trực tiếp. Ví dụ DSL:
 
@@ -34,7 +58,7 @@ Nếu Console Proxy trả đúng lỗi cấu hình đã nhận diện, transport
 {"siem":"demo","space":"soc","backend":"elasticsearch","index":"logs-web-prod*","language":"dsl","last_minutes":15,"limit":5,"fields":["@timestamp","source.ip"],"query":{"query":{"term":{"source.ip":"198.51.100.24"}}}}
 ```
 
-`backend: "auto"` ưu tiên Elasticsearch trực tiếp với các ngôn ngữ này khi endpoint và credential đã được gắn; nếu đường trực tiếp không dùng được, tool thử Kibana REST rồi Discover. KQL không chuyển sang Elasticsearch trực tiếp. `space` chỉ là ngữ cảnh Kibana; Elasticsearch không dùng nó để giới hạn dữ liệu. Lọc đúng index và namespace. Đường trực tiếp chỉ cho `GET /`, `_search` và `_query` đọc dữ liệu; không có raw HTTP hay API ghi. Endpoint HTTP truyền credential không mã hóa, cần chấp thuận `allow_http`.
+Trong MCP, `query` mặc định dùng `backend: "auto"`: thử Kibana REST trước, rồi Discover trong Playwright headless nếu REST bị chặn và ngôn ngữ phù hợp. Không có cửa sổ browser hiển thị khi search. Dùng `backend: "api"` để chỉ dùng REST, hoặc `backend: "discover"` để chọn Discover headless. MCP không gọi Elasticsearch URL trực tiếp. Luôn kiểm tra `adapter`, `total.relation`, `isPartial` và shard failures; Discover có thể timeout hoặc trả kết quả lấy mẫu.
 
 ## Hai cách đăng nhập
 
@@ -93,9 +117,9 @@ Sau khi đăng ký, dùng `health` để kiểm tra kết nối. Nếu `status` 
 
 ## Đọc alert và truy vết log gốc
 
-Mặc định, yêu cầu "alert", "alert gần nhất" hay "tổng alert" có nghĩa là **alert thường**, không gồm building block. Chỉ gồm building block hoặc cả hai khi người dùng nói rõ. Để lấy đúng 5 alert thường gần nhất, dùng `query` với Search DSL trên alias alert riêng của space và `must_not` → `exists` trên `kibana.alert.building_block_type`; xem ví dụ ở mục [Đối chiếu số alert với Kibana](#đối-chiếu-số-alert-với-kibana). Đặt `limit: 5`, chọn trường cần thiết và sắp xếp mới nhất trước. Giữ bộ lọc thời gian, trạng thái và namespace nếu người dùng yêu cầu.
+Mặc định, yêu cầu "alert", "alert gần nhất" hay "tổng alert" có nghĩa là **alert thường**, không gồm building block. Gọi `check_alerts` trực tiếp; tool loại building block phía server. Đặt `limit: 5` cho năm alert mới nhất và truyền `rule_name`, `host_name`, `severity`, `workflow_status` khi cần. Đặt `include_building_block: true` nếu người dùng yêu cầu cả alert phụ. Với điều kiện Search DSL phức tạp hơn, dùng `query` trên alias alert của space đã xác minh.
 
-`check_alerts` hữu ích để đọc alert theo ID hoặc đọc mẫu khi đường truy vấn alias chưa được xác minh, nhưng tool này trả cả alert thường lẫn building block. Ví dụ sau lấy mẫu 5 bản ghi trong 30 phút để phân loại, không bảo đảm có đủ 5 alert thường.
+Ví dụ sau lấy năm alert thường mới nhất trong 30 phút:
 
 ```json
 {
@@ -104,7 +128,7 @@ Mặc định, yêu cầu "alert", "alert gần nhất" hay "tổng alert" có n
   "last_minutes": 30,
   "limit": 5,
   "fields": [
-    "@timestamp", "kibana.space_ids", "kibana.alert.building_block_type", "kibana.alert.rule.name",
+    "@timestamp", "kibana.space_ids", "kibana.alert.rule.name",
     "kibana.alert.severity", "kibana.alert.workflow_status",
     "kibana.alert.original_time", "kibana.alert.ancestors.id",
     "kibana.alert.ancestors.index", "kibana.alert.original_data_stream.namespace",
@@ -129,7 +153,7 @@ Khi bàn giao một trace chi tiết cho analyst, dùng [mẫu báo cáo trace](
 
 ## Đối chiếu số alert với Kibana
 
-`check_alerts` đọc cả alert thường và building block alerts. `fields` chỉ chọn trường trả về. Thêm `kibana.alert.building_block_type` vào `fields` để nhận diện building block trong từng bản ghi. Tổng `data.total` vẫn bao gồm các loại alert khớp với những bộ lọc tool hỗ trợ.
+`check_alerts` mặc định loại building block phía server. `fields` chỉ chọn trường trả về. Đặt `include_building_block: true` và thêm `kibana.alert.building_block_type` vào `fields` để xem cả alert phụ. `data.total` phản ánh chính các bộ lọc đã truyền; kiểm tra `total.relation` và `isPartial`.
 
 1. Xác nhận Kibana đang hiển thị space nào, khoảng thời gian nào và theo múi giờ nào. Với **Today**, dùng `start` từ 00:00 và `end` tại thời điểm đối chiếu, có múi giờ rõ ràng. Dùng `workflow_status: ["open"]` với `check_alerts` khi UI lọc **Status = open**. Giữ các bộ lọc khác của UI nếu có.
 2. Nếu UI ẩn building block, dùng `query` với Search DSL trên **alias alert cụ thể của đúng space** khi đã xác minh đường Console và quyền đọc alias. Thêm `must_not` với `exists` trên `kibana.alert.building_block_type`. Dùng `data.total` để đối chiếu, với `total.relation: "eq"` và `isPartial: false`. `limit: 1` chỉ giới hạn số dòng trả về.
